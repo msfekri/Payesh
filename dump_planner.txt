@@ -1,0 +1,1612 @@
+61:  return (
+62-    <div className="fixed inset-0 bg-black/50 z-[150] flex flex-col items-center justify-center p-4" onClick={onClose}>
+63-      <div className="bg-white rounded-lg shadow-xl w-full max-w-lg overflow-hidden flex flex-col max-h-[80vh]" onClick={e => e.stopPropagation()}>
+64-        <div className="flex items-center justify-between p-3 border-b border-[#EEEEEE] bg-[#FAFAFA]">
+65-          <h3 className="font-bold text-sm text-[#1A1A1A]">برنامه‌ریزی ساعت {hour.toString().padStart(2, '0')}:00</h3>
+66-          <button onClick={onClose} className="p-1 hover:bg-[#E5E5E5] rounded transition-colors">
+67-            <X className="w-4 h-4 text-[#888]" />
+68-          </button>
+69-        </div>
+70-        
+71-        <div className="p-4 overflow-y-auto bg-white flex flex-col">
+72-          <div className="flex bg-[#FDFDFD] border border-[#EEEEEE] rounded p-2 mb-4 relative">
+73-             <div className="flex flex-col items-center justify-center w-12 border-l border-[#EEEEEE] pl-2 mr-2">
+74-                <span className="text-xl font-bold font-mono text-[#1A1A1A]">{hour.toString().padStart(2, '0')}</span>
+75-                <span className="text-[10px] font-bold text-[#888]">
+76-                   {hour < 12 ? 'AM' : 'PM'}
+77-                </span>
+78-                
+79-                <div className="mt-2 flex flex-col items-center gap-1">
+80-                  {totalTracked > 0 && totalTracked < 60 && (
+81-                    <span className="text-[9px] font-bold text-orange-700 bg-orange-100 px-1 py-0.5 rounded border border-orange-200" title="کسری پایش">-{60 - totalTracked}</span>
+82-                  )}
+83-                  {totalTracked === 60 && (
+84-                    <CheckCircle2 className="w-4 h-4 text-green-500" title="پایش کامل" />
+85-                  )}
+86-                  {totalTracked > 60 && (
+87-                    <span className="text-[9px] font-bold text-red-700 bg-red-100 px-1 py-0.5 rounded border border-red-200" title="بیش از ۶۰ دقیقه!">+{totalTracked - 60}</span>
+88-                  )}
+89-                </div>
+90-                
+91-                {slots.length < 10 && (
+92-                  <button
+93-                    onClick={() => addSlot(dateStr, sectionId, hour)}
+94-                    className="p-1 mt-2 hover:bg-black/5 transition-colors rounded border border-dashed border-gray-300"
+95-                  >
+96-                    <Plus className="w-3.5 h-3.5 text-[#888]" />
+97-                  </button>
+98-                )}
+99-             </div>
+100-             
+101-             <div className="flex-1 flex flex-col divide-y divide-[#F0F0F0]">
+102-                {slots.map((slot, index) => {
+103-                  const plannedTask = getTask(slot.plannedTaskId);
+104-                  const executedTask = getTask(slot.executedTaskId);
+105-                  const isTaller = index < 2;
+106-                  
+107:                  return (
+108-                    <div key={slot.id} className={cn(
+109-                      "grid grid-cols-[16px_1fr_1fr_32px_32px] gap-1 p-1 items-center hover:bg-black/5 transition-colors",
+110-                      isTaller ? "min-h-[36px]" : "min-h-[28px]"
+111-                    )}>
+112-                      {/* Action */}
+113-                      <div className="flex items-center justify-center">
+114-                        {(!plannedTask && !executedTask) ? (
+115-                          slots.length > 2 && (
+116-                            <button 
+117-                              onClick={() => removeSlot(dateStr, sectionId, slot.id)}
+118-                              className="text-red-300 hover:text-red-500 transition-colors p-1"
+119-                            >
+120-                              <Trash2 className="w-3 h-3" />
+121-                            </button>
+122-                          )
+123-                        ) : (
+124-                          <button 
+125-                            onClick={() => clearSlot(dateStr, sectionId, slot.id)}
+126-                            className="text-[#CCC] hover:text-[#888] transition-colors p-1"
+127-                          >
+128-                            <X className="w-3 h-3" />
+129-                          </button>
+130-                        )}
+131-                      </div>
+132-                      
+133-                      {/* Planned */}
+134-                      <button 
+135-                        onClick={() => setTaskModal({ isOpen: true, dateStr, sectionId, slotId: slot.id, type: 'planned' })}
+136-                        className={cn(
+137-                          "h-full rounded border flex items-center justify-center px-1 text-[9px] font-medium leading-tight",
+138-                          plannedTask 
+139-                             ? "bg-[#FAFAFA] border-[#EEEEEE] text-[#444]"
+140-                             : "border-dashed border-[#CCC] text-[#AAA] hover:bg-[#FDFDFD]"
+141-                        )}
+142-                      >
+143-                        {plannedTask ? <span className="line-clamp-2 w-full text-right">{plannedTask.title}</span> : ""}
+144-                      </button>
+145-                      
+146-                      {/* Executed */}
+147-                      <div className="h-full flex flex-col relative min-w-0">
+148-                        <button 
+149-                          onClick={() => setTaskModal({ isOpen: true, dateStr, sectionId, slotId: slot.id, type: 'executed' })}
+150-                          className={cn(
+151-                            "flex-1 rounded border flex items-center justify-center px-1 text-[9px] font-bold leading-tight",
+152-                            executedTask 
+153-                               ? "bg-white border-[#E5E5E5] text-[#1A1A1A] shadow-sm"
+154-                               : "border-dashed border-[#CCC] text-[#AAA] hover:bg-[#FDFDFD]"
+155-                          )}
+156-                        >
+157-                          {executedTask ? <span className="line-clamp-2 w-full text-right">{executedTask.title}</span> : ""}
+158-                        </button>
+159-                        {!executedTask && plannedTask && (
+160-                           <button 
+161-                             onClick={() => updateSlot(dateStr, sectionId, slot.id, { executedTaskId: plannedTask.id })}
+162-                             className="absolute -bottom-1 -left-1 bg-black text-white text-[7px] font-bold px-1 rounded shadow z-10 opacity-80 hover:opacity-100"
+163-                           >
+164-                             همان
+165-                           </button>
+166-                        )}
+167-                      </div>
+168-                      
+169-                      {/* Time */}
+170-                      <div className="relative h-full flex items-stretch">
+171-                        <button
+172-                          onClick={() => executedTask && setTimeModal({ isOpen: true, sectionId, slotId: slot.id })}
+173-                          disabled={!executedTask}
+174-                          className={cn(
+175-                            "w-full h-full rounded border flex items-center justify-center text-[9px] font-mono relative",
+176-                            slot.timeSpentMinutes 
+177-                               ? "bg-green-50 border-green-200 text-green-700 font-bold"
+178-                               : executedTask ? "bg-white border-[#E5E5E5] text-[#888] hover:bg-[#FAFAFA]" : "bg-transparent border-transparent text-transparent"
+179-                          )}
+180-                        >
+181-                          {slot.timeSpentMinutes ? slot.timeSpentMinutes : executedTask ? '--' : ''}
+182-                        </button>
+183-                        {isEffectiveTimeMode && slotAdjustments[slot.id] !== undefined && slotAdjustments[slot.id] !== (slot.timeSpentMinutes || (slot.executedTaskId ? 15 : 0)) && (() => {
+184-                          const rawMins = slot.timeSpentMinutes || (slot.executedTaskId ? 15 : 0);
+185-                          const adjMins = slotAdjustments[slot.id];
+186-                          const badgeColor = adjMins > rawMins ? 'bg-green-700' : 'bg-rose-800';
+187:                          return (
+188-                            <div className={`absolute -top-1 -right-1.5 ${badgeColor} text-white text-[7px] leading-none px-1 py-0.5 rounded shadow-sm z-10 font-bold`}>
+189-                              {adjMins}
+190-                            </div>
+191-                          );
+192-                        })()}
+193-                      </div>
+194-                      
+195-                      {/* Quality */}
+196-                      <button
+197-                        onClick={() => executedTask && setQualityModal({ isOpen: true, sectionId, slotId: slot.id })}
+198-                        disabled={!executedTask}
+199-                        className={cn(
+200-                          "h-full rounded border flex items-center justify-center text-[9px] font-bold",
+201-                          slot.quality === 'good' ? "bg-green-50 border-green-200 text-green-700" :
+202-                          slot.quality === 'medium' ? "bg-yellow-50 border-yellow-200 text-yellow-700" :
+203-                          slot.quality === 'bad' ? "bg-red-50 border-red-200 text-red-700" :
+204-                          executedTask ? "bg-white border-[#E5E5E5] text-[#888] hover:bg-[#FAFAFA]" : "bg-transparent border-transparent text-transparent"
+205-                        )}
+206-                      >
+207-                        {slot.quality === 'good' ? 'خ' :
+208-                         slot.quality === 'medium' ? 'م' :
+209-                         slot.quality === 'bad' ? 'ب' :
+210-                         executedTask ? '--' : ''}
+211-                      </button>
+212-                    </div>
+213-                  );
+214-                })}
+215-             </div>
+216-          </div>
+217-        </div>
+218-      </div>
+219-    </div>
+220-  );
+221-}
+222-
+223-export function PlannerPage() {
+224-  const [expandedPlannerTasks, setExpandedPlannerTasks] = useState<Record<string, boolean>>({});
+225-  const [nowTehran, setNowTehran] = useState(getTehranDate());
+226-
+227-  useEffect(() => {
+228-    const timer = setInterval(() => {
+229-      setNowTehran(getTehranDate());
+230-    }, 60000);
+231:    return () => clearInterval(timer);
+232-  }, []);
+233-
+234-  const { dayPlans, getOrCreateDayPlan, updateSlot, addSlot, tasks, categories, removeSlot, clearSlot, plannerDate, plannerSection, setPlannerState, isEffectiveTimeMode, updateTask, setGlobalNavToTasks, globalNavToPlanner, setGlobalNavToPlanner, addTask, reorderTask, addWeeklyRoutine, weeklyRoutines } = useAppStore();
+235-
+236-  useEffect(() => {
+237-    if (globalNavToPlanner?.showTodayTasks) {
+238-      setShowTodayTasks(true);
+239-      setGlobalNavToPlanner(null);
+240-    }
+241-  }, [globalNavToPlanner]);
+242-  
+243-  const todayStr = format(nowTehran, 'yyyy-MM-dd');
+244-  const dateStr = plannerDate || todayStr;
+245-  const currentDate = new Date(dateStr);
+246-  
+247-  const setCurrentDate = (d) => {
+248-     setPlannerState(format(d, 'yyyy-MM-dd'), plannerSection || activeSection);
+249-  };
+250-
+251-  const dayPlan = dayPlans[dateStr] || { date: dateStr, sections: generateEmptySections() };
+252-  const { slotAdjustments } = useMemo(() => getAdjustedDayMins(dayPlan, tasks, categories), [dayPlan, tasks, categories]);
+253-
+254-  const todayDeadlineTasks = useMemo(() => {
+255-    return tasks.filter(t => !t.isArchived && t.targetDate === dateStr);
+256-  }, [tasks, dateStr]);
+257-
+258-  const taskStats = useMemo(() => {
+259-    const stats = {};
+260-    dayPlan.sections.forEach(sec => {
+261-      sec.slots.forEach(slot => {
+262-        if (slot.plannedTaskId) {
+263-          if (!stats[slot.plannedTaskId]) stats[slot.plannedTaskId] = { scheduledMins: 0, scheduledSlots: 0, executedMins: 0, executedSlots: 0 };
+264-          stats[slot.plannedTaskId].scheduledMins += 15;
+265-          stats[slot.plannedTaskId].scheduledSlots += 1;
+266-        }
+267-        if (slot.executedTaskId) {
+268-          if (!stats[slot.executedTaskId]) stats[slot.executedTaskId] = { scheduledMins: 0, scheduledSlots: 0, executedMins: 0, executedSlots: 0 };
+269-          const mins = isEffectiveTimeMode && slotAdjustments[slot.id] !== undefined ? slotAdjustments[slot.id] : (slot.timeSpentMinutes || 15);
+270-          stats[slot.executedTaskId].executedMins += mins;
+271-          stats[slot.executedTaskId].executedSlots += 1;
+272-        }
+273-      });
+274-    });
+275-    return stats;
+276-  }, [dayPlan, isEffectiveTimeMode, slotAdjustments]);
+277-
+278-  useEffect(() => {
+279-    if (!dayPlans[dateStr]) {
+280-      getOrCreateDayPlan(dateStr);
+281-    }
+282-  }, [dateStr, dayPlans, getOrCreateDayPlan]);
+283-
+284-  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+285-  const [showTodayTasks, setShowTodayTasks] = useState(false);
+286-  const [showInboxTasks, setShowInboxTasks] = useState(false);
+287-  const [inboxInput, setInboxInput] = useState('');
+288-  const [completedInSession, setCompletedInSession] = useState<Set<string>>(new Set());
+289-  useEffect(() => {
+290-    if (!showInboxTasks) {
+291-      setCompletedInSession(new Set());
+292-    }
+293-  }, [showInboxTasks]);
+294-  const [draggedInboxTask, setDraggedInboxTask] = useState<string | null>(null);
+295-  const [replyingToTask, setReplyingToTask] = useState<string | null>(null);
+296-  const [replyInput, setReplyInput] = useState('');
+297-  const [dropTargetInbox, setDropTargetInbox] = useState<{ id: string | null; position: 'before' | 'after' | 'inside' } | null>(null);
+298-  const [hideCompleted, setHideCompleted] = useState(false);
+299-  const [filterPriority, setFilterPriority] = useState<string | null>(null);
+300-  const [filterEffort, setFilterEffort] = useState<string | null>(null);
+301-  const [filterCategoryType, setFilterCategoryType] = useState<string | null>(null);
+302-
+303-  const inboxTasks = useMemo(() => {
+304-    return tasks.filter(t => !t.isArchived && (t.status === 'todo' || completedInSession.has(t.id)) && t.categoryId === null && t.parentId === null && t.targetDate === null);
+305-  }, [tasks, completedInSession]);
+306-
+307-  const handleAddInboxTask = (e: React.FormEvent) => {
+308-    e.preventDefault();
+309-    if (!inboxInput.trim()) return;
+310-    addTask({
+311-      title: inboxInput.trim(),
+312-      categoryId: null,
+313-      parentId: null,
+314-      isRoutine: false,
+315-      isDetailed: false,
+316-      effortType: 'none',
+317-      status: 'todo',
+318-      priority: 'none',
+319-      description: '',
+320-      targetDate: null,
+321-      isHardDeadline: false,
+322-      estimatedMinutes: 0
+323-    });
+324-    setInboxInput('');
+325-  };
+326-  const [taskModal, setTaskModal] = useState<{isOpen: boolean, dateStr?: string, sectionId?: string, slotId?: string, hour?: number, type?: 'planned'|'executed'}>({ isOpen: false });
+327-  const [timeModal, setTimeModal] = useState<{isOpen: boolean, sectionId?: string, slotId?: string}>({ isOpen: false });
+328-  const [qualityModal, setQualityModal] = useState<{isOpen: boolean, sectionId?: string, slotId?: string}>({ isOpen: false });
+329-  const [routineModalOpen, setRoutineModalOpen] = useState(false);
+330-  const [saveRoutineModalOpen, setSaveRoutineModalOpen] = useState(false);
+331-  const [weeklyHourModal, setWeeklyHourModal] = useState<{isOpen: boolean, dateStr?: string, sectionId?: string, hour?: number}>({ isOpen: false });
+332-  const [routineNameInput, setRoutineNameInput] = useState('');
+333-  const [birdseyeView, setBirdseyeView] = useState<'all_day' | 'glance' | 'weekly'>('all_day');
+334-  const [weeklyTooltip, setWeeklyTooltip] = useState<{ x: number, y: number, text: string } | null>(null);
+335-  const [isWeeklyFullScreen, setIsWeeklyFullScreen] = useState(false);
+336-  const [glanceMode, setGlanceMode] = useState<'executed' | 'planned'>('executed');
+337-  const [glanceDetail, setGlanceDetail] = useState<'dominant' | 'proportional'>('dominant');
+338-    const activeSection = plannerSection || dayPlan.sections[0].id;
+339-  const setActiveSection = (sec) => {
+340-     setPlannerState(dateStr, sec);
+341-  };
+342-
+343-  const handlePrevDay = () => setCurrentDate(subDays(currentDate, 1));
+344-  const handleNextDay = () => setCurrentDate(addDays(currentDate, 1));
+345-  
+346-  const currentHour = nowTehran.getHours();
+347-  let currentSectionIdx = 0;
+348-  if (currentHour >= 0 && currentHour < 6) currentSectionIdx = 0;
+349-  else if (currentHour >= 6 && currentHour < 12) currentSectionIdx = 1;
+350-  else if (currentHour >= 12 && currentHour < 18) currentSectionIdx = 2;
+351-  else currentSectionIdx = 3;
+352-
+353-  const weekDays = useMemo(() => {
+354-    const start = new Date(currentDate);
+355-    while (start.getDay() !== 6) {
+356-      start.setDate(start.getDate() - 1);
+357-    }
+358-    return Array.from({ length: 7 }).map((_, i) => {
+359-      const d = new Date(start);
+360-      d.setDate(d.getDate() - 1 * -i); // to avoid any negative 0 issues
+361-      return d;
+362-    });
+363-  }, [currentDate]);
+364-
+365-  const handleSaveRoutine = () => {
+366-    setSaveRoutineModalOpen(true);
+367-  };
+368-  
+369-  const executeSaveRoutine = (name: string) => {
+370-    const routineDays: Record<number, { hour: number, slots: { plannedTaskId?: string }[] }[]> = {};
+371-    weekDays.forEach((d, i) => {
+372-      const dateStr = format(d, 'yyyy-MM-dd');
+373-      const plan = dayPlans[dateStr];
+374-      const hoursData = [];
+375-      for(let h=0; h<24; h++) {
+376-        if (plan) {
+377-          const secIdx = Math.floor(h / 6);
+378-          const section = plan.sections[secIdx];
+379-          if (section) {
+380-            const slots = section.slots.filter(s => s.hour === h).map(s => ({ plannedTaskId: s.plannedTaskId }));
+381-            hoursData.push({ hour: h, slots });
+382-          }
+383-        }
+384-      }
+385-      routineDays[i] = hoursData;
+386-    });
+387-    addWeeklyRoutine({ name, days: routineDays });
+388-    setSaveRoutineModalOpen(false);
+389-    setRoutineNameInput('');
+390-  };
+391-
+392-  const handleToday = () => {
+393-    setPlannerState(format(getTehranDate(), 'yyyy-MM-dd'), `sec-${currentSectionIdx}`);
+394-  };
+395-
+396-  // Only set to today initially if not set
+397-  useEffect(() => {
+398-    if (!plannerDate || !plannerSection) {
+399-       handleToday();
+400-    }
+401-  }, []);
+402-
+403-  const getTask = (id?: string) => tasks.find(t => t.id === id);
+404-
+405-  const getParentPath = (taskId: string) => {
+406-    let path: string[] = [];
+407-    let current = tasks.find(t => t.id === taskId);
+408-    let visited = new Set<string>();
+409-    
+410-    while (current && !visited.has(current.id)) {
+411-      visited.add(current.id);
+412-      
+413-      if (current.parentId) {
+414-        const parent = tasks.find(t => t.id === current.parentId);
+415-        if (parent) {
+416-          path.unshift(parent.title);
+417-          current = parent;
+418-        } else {
+419-          if (current.categoryId) {
+420-            const cat = categories.find(c => c.id === current.categoryId);
+421-            if (cat) {
+422-              path.unshift(`[${cat.name}]`);
+423-            }
+424-          }
+425-          break;
+426-        }
+427-      } else {
+428-        if (current.categoryId) {
+429-          const cat = categories.find(c => c.id === current.categoryId);
+430-          if (cat) {
+431-            path.unshift(`[${cat.name}]`);
+--
+641:    return (
+642-      <div key={task.id} className="flex flex-col w-full relative">
+643-        {isDropTarget && dropPosition === 'before' && (
+644-          <div className="absolute -top-1 left-0 right-0 h-0.5 bg-purple-500 z-10" />
+645-        )}
+646-        <div 
+647-          draggable
+648-          onDragStart={handleDragStart}
+649-          onDragOver={handleDragOver}
+650-          onDrop={handleDrop}
+651-          onDragEnd={() => { setDraggedInboxTask(null); setDropTargetInbox(null); }}
+652-          className={cn(
+653-            "bg-white border rounded p-1.5 flex flex-col gap-1.5 shadow-sm transition-all mb-1.5 cursor-grab active:cursor-grabbing",
+654-            isDragged ? "opacity-50" : "opacity-100",
+655-            isDropTarget && dropPosition === 'inside' ? "border-purple-500 bg-purple-50" : "border-gray-200"
+656-          )}
+657-          style={{ marginRight: depth > 0 ? `${depth * 16}px` : '0' }}
+658-        >
+659-          <div className="flex items-center justify-between gap-1 w-full">
+660-            <div className="flex items-center gap-1.5 overflow-hidden flex-1">
+661-              <button 
+662-                 onClick={(e) => {
+663-                 e.stopPropagation();
+664-                 const nextStatus = task.status === 'completed' ? 'expired' : task.status === 'expired' ? 'todo' : 'completed';
+665-                 if (nextStatus !== 'todo') {
+666-                   setCompletedInSession(prev => new Set(prev).add(task.id));
+667-                 }
+668-                 toggleStatus(task);
+669-               }}
+670-                 className={cn("w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors", 
+671-                    task.status === 'completed' ? "bg-green-500 border-green-500 text-white" : 
+672-                    task.status === 'expired' ? "bg-red-500 border-red-500 text-white" :
+673-                    "border-gray-300 bg-gray-50 hover:border-gray-400"
+674-                 )}
+675-              >
+676-                {task.status === 'completed' && <Check className="w-3 h-3" />}
+677-                {task.status === 'expired' && <X className="w-3 h-3" />}
+678-              </button>
+679-              <span className={cn("text-[10px] font-bold truncate pr-1 flex-1", 
+680-                task.status === 'completed' ? "line-through text-gray-400" :
+681-                task.status === 'expired' ? "line-through text-red-700" : "text-[#1A1A1A]"
+682-              )}>{task.title}</span>
+683-            </div>
+684-            <div className="flex gap-1 shrink-0">
+685-              {depth < 3 && (
+686-                <button
+687-                  onClick={(e) => { e.stopPropagation(); setReplyingToTask(task.id); setReplyInput(''); }}
+688-                  className="flex items-center justify-center w-6 h-6 text-gray-500 bg-gray-50 rounded border border-gray-200 hover:bg-purple-50 hover:text-purple-600 hover:border-purple-200 transition-colors"
+689-                  title="افزودن زیرتسک"
+690-                >
+691-                  <Plus className="w-3.5 h-3.5" />
+692-                </button>
+693-              )}
+694-              <button 
+695-                onClick={() => setGlobalNavToTasks({ editTaskId: task.id, returnToPlanner: true, plannerDate: dateStr })}
+696-                className="flex items-center gap-1 text-[9px] text-purple-700 bg-purple-50 px-2 py-1 rounded border border-purple-200 hover:bg-purple-100 transition-colors"
+697-              >
+698-                <Pencil className="w-3 h-3" /> ویرایش
+699-              </button>
+700-            </div>
+701-          </div>
+702-        </div>
+703-        {isDropTarget && dropPosition === 'after' && (
+704-          <div className="absolute -bottom-0.5 left-0 right-0 h-0.5 bg-purple-500 z-10" />
+705-        )}
+706-        
+707-        {(children.length > 0 || replyingToTask === task.id) && (
+708-          <div className="flex flex-col relative w-full">
+709-            <div className="absolute right-[14px] top-[-6px] bottom-0 w-px bg-gray-200" />
+710-            {children.map(child => renderInboxTask(child, depth + 1))}
+711-            {replyingToTask === task.id && (
+712-              <form 
+713-                onSubmit={(e) => {
+714-                  e.preventDefault();
+715-                  if (!replyInput.trim()) return;
+716-                  addTask({
+717-                    title: replyInput.trim(),
+718-                    categoryId: null,
+719-                    parentId: task.id,
+720-                    isRoutine: false,
+721-                    isDetailed: false,
+722-                    effortType: 'none',
+723-                    status: 'todo',
+724-                    priority: 'none',
+725-                    description: '',
+726-                    targetDate: null,
+727-                    isHardDeadline: false,
+728-                    estimatedMinutes: 0
+729-                  });
+730-                  setReplyInput('');
+731-                }}
+732-                className="flex gap-1 mb-1.5 relative z-10"
+733-                style={{ marginRight: `${(depth + 1) * 16}px` }}
+734-              >
+735-                <div className="absolute right-[-14px] top-[14px] w-[14px] h-px bg-gray-200" />
+736-                <input 
+737-                  autoFocus
+738-                  type="text" 
+739-                  value={replyInput}
+740-                  onChange={(e) => setReplyInput(e.target.value)}
+741-                  onKeyDown={(e) => { if (e.key === 'Escape') setReplyingToTask(null); }}
+742-                  onBlur={() => { if(!replyInput.trim()) setReplyingToTask(null); }}
+743-                  placeholder="تسک زیرمجموعه (Enter برای ثبت)..." 
+744-                  className="flex-1 bg-white border border-purple-300 rounded p-1.5 text-[10px] focus:outline-none focus:border-purple-500 shadow-sm"
+745-                />
+746-              </form>
+747-            )}
+748-          </div>
+749-        )}
+750-      </div>
+751-    );
+752-  };
+753-
+754-  const renderPlannerTask = (task: any, depth = 0) => {
+755-    const stats = taskStats[task.id] || { scheduledMins: 0, scheduledSlots: 0, executedMins: 0, executedSlots: 0 };
+756-    const isHard = task.isHardDeadline;
+757-    const parentPath = depth === 0 ? getParentPath(task.id) : null;
+758-    const isCompleted = task.status === 'completed';
+759-    const isExpired = task.status === 'expired';
+760-    const categoryType = getRootCategoryType(task.id);
+761-    
+762-    const isProfessional = categoryType === 'work' || categoryType === 'scientific';
+763-    const bgColorClass = !categoryType ? "bg-white" : isProfessional ? "bg-green-50" : "bg-red-50";
+764-    
+765-    const children = tasks.filter(t => t.parentId === task.id && !t.isArchived);
+766-    const isExpanded = !!expandedPlannerTasks[task.id];
+767-
+768:    return (
+769-      <div key={task.id} className="flex flex-col mb-1.5 w-full">
+770-         <div 
+771-           className={cn("flex flex-col text-[10px] border rounded p-1.5 transition-all group relative overflow-hidden", bgColorClass,
+772-             isCompleted ? "border-gray-200 opacity-60" : 
+773-             isExpired ? "border-red-200/60 opacity-80" : 
+774-             "border-[#E5E5E5] shadow-sm hover:border-[#CCC]"
+775-           )}
+776-           style={{ marginRight: depth > 0 ? `${depth * 10}px` : '0' }}
+777-         >
+778-            <div className="flex items-start justify-between gap-1 w-full">
+779-               <div className="flex items-start gap-1.5 overflow-hidden flex-1">
+780-                  
+781-                  {/* Priority and Effort Column */}
+782-                  {(task.priority && task.priority !== 'none' || task.effortType && task.effortType !== 'none') && (
+783-                     <div className="flex flex-col items-center justify-center gap-1 shrink-0 mt-0.5">
+784-                        {task.priority && task.priority !== 'none' ? (
+785-                           <div className={cn("w-3.5 h-3.5 flex items-center justify-center rounded-[3px] text-[9px] font-black leading-none", 
+786-                              task.priority === 'high' ? "bg-red-200 text-red-800" : 
+787-                              task.priority === 'medium' ? "bg-orange-200 text-orange-800" : 
+788-                              "bg-blue-200 text-blue-800"
+789-                           )} title={priorityLabels[task.priority]}>
+790-                              {task.priority === 'high' ? '۱' : task.priority === 'medium' ? '۲' : '۳'}
+791-                           </div>
+792-                        ) : <div className="w-3.5 h-3.5" />}
+793-                        
+794-                        {task.effortType && task.effortType !== 'none' ? (
+795-                           <div className={cn("w-3.5 h-3.5 flex items-center justify-center rounded-[3px]", 
+796-                              task.effortType === 'focused' ? "bg-purple-200 text-purple-800" : 
+797-                              task.effortType === 'light' ? "bg-emerald-200 text-emerald-800" : 
+798-                              "bg-amber-200 text-amber-800"
+799-                           )} title={effortLabels[task.effortType]}>
+800-                              {task.effortType === 'focused' ? <Brain className="w-2.5 h-2.5" /> : 
+801-                               task.effortType === 'light' ? <Feather className="w-2.5 h-2.5" /> : 
+802-                               <Timer className="w-2.5 h-2.5" />}
+803-                           </div>
+804-                        ) : <div className="w-3.5 h-3.5" />}
+805-                     </div>
+806-                  )}
+807-
+808-                  {/* Checkbox */}
+809-                  <button 
+810-                     onClick={(e) => {
+811-                 e.stopPropagation();
+812-                 const nextStatus = task.status === 'completed' ? 'expired' : task.status === 'expired' ? 'todo' : 'completed';
+813-                 if (nextStatus !== 'todo') {
+814-                   setCompletedInSession(prev => new Set(prev).add(task.id));
+815-                 }
+816-                 toggleStatus(task);
+817-               }}
+818-                     className={cn("w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors mt-0.5", 
+819-                        isCompleted ? "bg-green-500 border-green-500 text-white" : 
+820-                        isExpired ? "bg-red-500 border-red-500 text-white" :
+821-                        "border-gray-300 bg-gray-50 hover:border-gray-400"
+822-                     )}
+823-                  >
+824-                    {isCompleted && <Check className="w-3 h-3" />}
+825-                    {isExpired && <X className="w-3 h-3" />}
+826-                  </button>
+827-                  
+828-                  <div className="flex flex-col min-w-0 flex-1">
+829-                     <div className="flex flex-wrap items-center gap-1.5">
+830-                        {isHard && !isCompleted && !isExpired && (
+831-                           <TriangleAlert className="w-3.5 h-3.5 text-red-500 shrink-0" title="ددلاین قطعی" />
+832-                        )}
+833-                        <span className={cn("truncate font-bold transition-all max-w-[150px]", 
+834-                           isCompleted ? "text-gray-400 line-through" : 
+835-                           isExpired ? "text-red-700 line-through" :
+836-                           "text-[#1A1A1A]"
+837-                        )}>{task.title}</span>
+838-                     </div>
+839-                     
+840-                     <div className="flex items-center gap-1 text-[8px] text-[#717171] mt-1.5 leading-none">
+841-                        {parentPath && (
+842-                           <>
+843-                              <span className="truncate max-w-[120px]">{parentPath}</span>
+844-                              <span>•</span>
+845-                           </>
+846-                        )}
+847-                        <span className={cn(isCompleted && "line-through opacity-70")}>
+848-                           <Clock className="w-2 h-2 inline-block ml-0.5" />
+849-                           {task.estimatedMinutes ? `${task.estimatedMinutes} دقیقه` : 'بدون زمان'}
+850-                        </span>
+851-                     </div>
+852-                  </div>
+853-               </div>
+854-               
+855-               <div className="flex flex-col items-end gap-1 shrink-0 pl-1 justify-between h-full">
+856-                  <div className="flex items-center gap-1 w-full justify-end">
+857-                     {children.length > 0 && (
+858-                        <button 
+859-                           onClick={() => setExpandedPlannerTasks(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+860-                           className="p-1 rounded bg-gray-100 hover:bg-gray-200 text-gray-500 transition-colors"
+861-                        >
+862-                           <ChevronDown className={cn("w-3 h-3 transition-transform", isExpanded ? "rotate-180" : "rotate-0")} />
+863-                        </button>
+864-                     )}
+865-                     <button 
+866-                        onClick={() => setGlobalNavToTasks({ editTaskId: task.id, returnToPlanner: true, plannerDate: dateStr })}
+867-                        className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors"
+868-                        title="ویرایش تسک"
+869-                     >
+870-                        <Pencil className="w-3 h-3" />
+871-                     </button>
+872-                  </div>
+873-                  
+874-                  <div className="flex items-center gap-1 leading-none">
+875-                     {isCompleted ? (
+876-                       <>
+877-                         {stats.executedMins > 0 && (
+878-                            <span className="text-[8px] font-bold text-green-700 bg-green-100 border border-green-200 px-1 py-0.5 rounded flex items-center gap-0.5">
+879-                              <CheckCircle2 className="w-2 h-2" />
+880-                              {stats.executedMins}دقیقه
+881-                            </span>
+882-                         )}
+883-                         <span className="text-[8px] font-bold text-gray-500 bg-gray-100 border border-gray-200 px-1 py-0.5 rounded">
+884-                           انجام شده
+885-                         </span>
+886-                       </>
+887-                     ) : isExpired ? (
+888-                       <span className="text-[8px] font-bold text-red-700 bg-red-100 border border-red-200 px-1 py-0.5 rounded flex items-center gap-0.5">
+889-                         <X className="w-2 h-2" />
+890-                         منقضی
+891-                       </span>
+892-                     ) : stats.executedMins > 0 ? (
+893-                       <span className="text-[8px] font-bold text-green-700 bg-green-100 border border-green-200 px-1 py-0.5 rounded">
+894-                         اجرا: {stats.executedMins} دقیقه
+895-                       </span>
+896-                     ) : stats.scheduledSlots > 0 ? (
+897-                       <span className="text-[8px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1 py-0.5 rounded">
+898-                         {stats.scheduledSlots} اسلات
+899-                       </span>
+900-                     ) : (
+901-                       <span className="text-[8px] font-bold text-orange-600 bg-orange-50 border border-orange-200 px-1 py-0.5 rounded flex items-center gap-0.5">
+902-                         <CircleDashed className="w-2 h-2" />
+903-                         برنامه‌ریزی نشده
+904-                       </span>
+905-                     )}
+906-                  </div>
+907-               </div>
+908-            </div>
+909-         </div>
+910-         {isExpanded && children.length > 0 && (
+911-            <div className="mt-0.5 flex flex-col w-full border-r border-[#EEEEEE] pr-2">
+912-               {children.map(c => renderPlannerTask(c, depth + 1))}
+913-            </div>
+914-         )}
+915-      </div>
+916-    );
+917-  };
+918-
+919:  return (
+920-    <div className="pb-40" onClick={() => setWeeklyTooltip(null)}>
+921-      {showInboxTasks && (
+922-        <>
+923-          <div 
+924-             className="fixed inset-0 bg-black/20 z-40"
+925-             onClick={() => setShowInboxTasks(false)}
+926-          />
+927-          <div className="fixed bottom-[71px] left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-[#EEEEEE] shadow-[0_-10px_20px_rgba(0,0,0,0.1)] z-50 flex flex-col max-h-[60vh] rounded-t-xl">
+928-             <div className="p-2.5 pb-2 border-b border-gray-100 shrink-0">
+929-               <div className="text-[10px] font-bold text-[#1A1A1A] flex flex-col gap-2">
+930-                  <div className="flex items-center justify-between">
+931-                    <div className="flex items-center gap-1.5">
+932-                      <Inbox className="w-4 h-4 text-purple-600" /> صندوق ورودی (آزاد)
+933-                    </div>
+934-                    <button onClick={() => setShowInboxTasks(false)} className="p-1 text-gray-500 hover:bg-gray-100 rounded-full shrink-0">
+935-                      <X className="w-4 h-4" />
+936-                    </button>
+937-                  </div>
+938-                  <form onSubmit={handleAddInboxTask} className="flex gap-2 items-center mt-1">
+939-                    <input 
+940-                      type="text" 
+941-                      value={inboxInput}
+942-                      onChange={(e) => setInboxInput(e.target.value)}
+943-                      placeholder="تسک سریع خود را بنویسید..." 
+944-                      className="flex-1 bg-gray-50 border border-gray-200 rounded p-1.5 text-[10px] focus:outline-none focus:border-purple-300"
+945-                    />
+946-                    <button type="submit" disabled={!inboxInput.trim()} className="bg-purple-600 text-white p-1.5 rounded disabled:opacity-50">
+947-                      <Send className="w-3.5 h-3.5" />
+948-                    </button>
+949-                  </form>
+950-               </div>
+951-             </div>
+952-             
+953-             <div 
+954-             className="p-2.5 overflow-y-auto flex-1 bg-gray-50/50"
+955-             onDragOver={(e) => {
+956-                e.preventDefault();
+957-                if (draggedInboxTask) {
+958-                  // Only set root drop target if we are not hovering over a specific task
+959-                  if ((e.target as HTMLElement).closest('[draggable]')) return;
+960-                  setDropTargetInbox({ id: 'root', position: 'inside' });
+961-                }
+962-             }}
+963-             onDrop={(e) => {
+964-                e.preventDefault();
+965-                if (draggedInboxTask && dropTargetInbox?.id === 'root') {
+966-                  reorderTask(draggedInboxTask, null, inboxTasks.length);
+967-                }
+968-                setDraggedInboxTask(null);
+969-                setDropTargetInbox(null);
+970-             }}
+971-             >
+972-               {inboxTasks.length === 0 ? (
+973-                  <p className="text-[10px] text-gray-500 text-center py-4">صندوق ورودی خالی است.</p>
+974-               ) : (
+975-                 <div className="flex flex-col gap-2">
+976-                    {inboxTasks.map(task => renderInboxTask(task, 0))}
+977-                 </div>
+978-               )}
+979-             </div>
+980-          </div>
+981-        </>
+982-      )}
+983-
+984-      {showTodayTasks && (
+985-        <>
+986-          <div className="fixed bottom-[71px] left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-[#EEEEEE] shadow-[0_-10px_20px_rgba(0,0,0,0.1)] z-50 flex flex-col max-h-[45vh] rounded-t-xl pointer-events-auto">
+987-             <div className="p-2.5 pb-2 border-b border-gray-100 shrink-0">
+988-               <div className="text-[10px] font-bold text-[#1A1A1A] flex flex-col gap-2">
+989-                  <div className="flex items-center justify-between">
+990-                    <div className="flex items-center gap-1.5">
+991-                      <AlertCircle className="w-3.5 h-3.5 text-red-500" /> سررسیدهای امروز
+992-                    </div>
+993-                    <div className="flex items-center gap-2">
+994-                      <button 
+995-                         onClick={() => setGlobalNavToTasks({ returnToPlanner: true, plannerDate: dateStr })}
+996-                         className="flex items-center gap-1 bg-black text-white text-[9px] px-2 py-1 rounded hover:bg-gray-800 transition-colors"
+997-                      >
+998-                         <Plus className="w-3 h-3" /> جدید
+999-                      </button>
+1000-                      <button onClick={() => setShowTodayTasks(false)} className="p-1 text-gray-500 hover:bg-gray-100 rounded-full shrink-0">
+1001-                        <X className="w-4 h-4" />
+1002-                      </button>
+1003-                    </div>
+1004-                  </div>
+1005-                <div className="flex items-center gap-1.5 text-[8px] font-medium bg-gray-50 p-1.5 rounded-md border border-gray-100 overflow-x-auto w-full">
+1006-                   <div className="flex items-center gap-1 shrink-0 px-1">
+1007-                      <span className="text-gray-500">نیاز تسک‌ها:</span>
+1008-                      <span className="font-bold text-gray-700">{summaryStats.totalEstimated} دقیقه</span>
+1009-                   </div>
+1010-                   <div className="w-px h-3 bg-gray-200 shrink-0"></div>
+1011-                   <div className="flex items-center gap-1 shrink-0 px-1">
+1012-                      <span className="text-gray-500">صرف شده:</span>
+1013-                      <span className="font-bold text-green-600">{summaryStats.totalExecuted} دقیقه</span>
+1014-                   </div>
+1015-                   <div className="w-px h-3 bg-gray-200 shrink-0"></div>
+1016-                   <div className="flex items-center gap-1 shrink-0 px-1">
+1017-                      <span className="text-gray-500">اسلات‌های آزاد باقیمانده:</span>
+1018-                      <span className="font-bold text-blue-600">{summaryStats.freeMinsLeft} دقیقه</span>
+1019-                   </div>
+1020-                </div>
+1021-                <div className="flex flex-wrap gap-1">
+1022-                  <button 
+1023-                    onClick={() => setHideCompleted(!hideCompleted)}
+1024-                    className={cn("text-[9px] px-1.5 py-0.5 rounded border transition-colors", hideCompleted ? "bg-gray-800 text-white border-gray-800" : "bg-white text-gray-600 border-gray-300")}
+1025-                  >
+1026-                    بدون انجام‌شده
+1027-                  </button>
+1028-                  <button 
+1029-                    onClick={() => setFilterPriority(p => p === null ? 'high' : p === 'high' ? 'medium' : p === 'medium' ? 'low' : null)}
+1030-                    className={cn("text-[9px] px-1.5 py-0.5 rounded border transition-colors", filterPriority ? "bg-red-50 text-red-700 border-red-200" : "bg-white text-gray-600 border-gray-300")}
+1031-                  >
+1032-                    {filterPriority === 'high' ? 'اولویت بالا' : filterPriority === 'medium' ? 'اولویت متوسط' : filterPriority === 'low' ? 'اولویت پایین' : 'همه اولویت‌ها'}
+1033-                  </button>
+1034-                  <button 
+1035-                    onClick={() => setFilterEffort(e => e === null ? 'focused' : e === 'focused' ? 'light' : e === 'light' ? 'short' : null)}
+1036-                    className={cn("text-[9px] px-1.5 py-0.5 rounded border transition-colors", filterEffort ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-white text-gray-600 border-gray-300")}
+1037-                  >
+1038-                    {filterEffort === 'focused' ? 'کار عمیق' : filterEffort === 'light' ? 'کار سبک' : filterEffort === 'short' ? 'کار کوتاه' : 'همه کارها'}
+1039-                  </button>
+1040-                  <button 
+1041-                    onClick={() => setFilterCategoryType(c => c === null ? 'professional' : c === 'professional' ? 'unprofessional' : null)}
+1042-                    className={cn("text-[9px] px-1.5 py-0.5 rounded border transition-colors", filterCategoryType ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-white text-gray-600 border-gray-300")}
+1043-                  >
+1044-                    {filterCategoryType === 'professional' ? 'حرفه‌ای' : filterCategoryType === 'unprofessional' ? 'غیرحرفه‌ای' : 'همه دسته‌ها'}
+1045-                  </button>
+1046-                </div>
+1047-               </div>
+1048-             </div>
+1049-             
+1050-             <div className="p-2.5 overflow-y-auto flex-1">
+1051-               {filteredTodayDeadlineTasks.length === 0 ? (
+1052-                  <p className="text-[9px] text-[#717171] font-medium px-1 pb-1">هیچ تسکی با این شرایط یافت نشد.</p>
+1053-               ) : (
+1054-                 <div className="flex flex-col gap-1.5">
+1055-                    {filteredTodayDeadlineTasks.map(task => renderPlannerTask(task, 0))}
+1056-                 </div>
+1057-               )}
+1058-             </div>
+1059-          </div>
+1060-        </>
+1061-      )}
+1062-
+1063-      {/* Sticky Header / Date Selector / Sections Tabs */}
+1064-      <div className="bg-[#FDFDFD] sticky top-0 z-[45] border-b border-[#EEEEEE] shadow-sm pb-3">
+1065-        <div className="px-4 pt-4 pb-3">
+1066-          <div className="flex items-center justify-between mb-4">
+1067-            <div className="flex items-center gap-2">
+1068-              <h1 className="text-xl font-serif italic font-light text-[#1A1A1A]">پایش</h1>
+1069-              <button 
+1070-                onClick={() => setShowInboxTasks(true)} 
+1071-                className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-full transition-colors relative"
+1072-                title="صندوق ورودی (سریع)"
+1073-              >
+1074-                <Inbox className="w-5 h-5" />
+1075-                {inboxTasks.length > 0 && (
+1076-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-purple-500 shadow-sm" />
+1077-                )}
+1078-              </button>
+1079-              <button 
+1080-                onClick={() => setShowTodayTasks(true)} 
+1081-                className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-full transition-colors relative"
+1082-                title="سررسیدهای امروز"
+1083-              >
+1084-                <ListTodo className="w-5 h-5" />
+1085-                {todayDeadlineTasks.length > 0 && (
+1086-                  <span className={cn(
+1087-                    "absolute top-1 right-1 w-2 h-2 rounded-full",
+1088-                    todayDeadlineTasks.some(t => t.status !== 'completed') ? "bg-red-500" : "bg-green-500"
+1089-                  )} />
+1090-                )}
+1091-              </button>
+1092-            </div>
+1093-            <div className="flex items-center gap-2">
+1094-              <button onClick={handleToday} className="text-[10px] font-bold text-black uppercase tracking-widest border border-black hover:bg-black hover:text-white transition-colors px-3 py-1.5 rounded">الان</button>
+1095-            </div>
+1096-          </div>
+1097-          
+1098-          <div className={cn(
+1099-            "flex items-center justify-between border p-2 rounded transition-colors",
+1100-            dateStatus === 'past' ? "bg-yellow-50 border-yellow-200" :
+1101-            dateStatus === 'future' ? "bg-blue-50 border-blue-200" :
+1102-            "bg-green-50 border-green-200"
+1103-          )}>
+1104-            <button onClick={handlePrevDay} className="p-1.5 text-black hover:bg-black/5 rounded">
+1105-              <ChevronRight className="w-4 h-4" />
+1106-            </button>
+1107-            <button 
+1108-              onClick={() => setIsDatePickerOpen(true)}
+1109-              className={cn(
+1110-                "flex gap-1.5 font-sans text-xs font-bold tracking-wider hover:opacity-70 transition-opacity",
+1111-                dateStatus === 'past' ? "text-yellow-800" :
+1112-                dateStatus === 'future' ? "text-blue-800" :
+1113-                "text-green-800"
+1114-              )}
+1115-            >
+1116-              <span className="opacity-60">{jalaliDateParts.weekday}</span>
+1117-              <span>{jalaliDateParts.day}</span>
+1118-              <span>{jalaliDateParts.month}</span>
+1119-              <span>{jalaliDateParts.year}</span>
+--
+1170:            return (
+1171-              <button
+1172-                key={section.id}
+1173-                onClick={() => setActiveSection(section.id)}
+1174-                className={cn(
+1175-                  "relative flex-1 max-w-[100px] min-w-0 px-2 py-2 rounded text-[11px] font-bold whitespace-nowrap transition-colors border text-center overflow-hidden",
+1176-                  btnClass
+1177-                )}
+1178-              >
+1179-                {status === 'today' && (
+1180-                  <div className="absolute top-0 bottom-0 left-0 bg-red-500/20" style={{ width: `${100 - progressPercent}%` }}></div>
+1181-                )}
+1182-                {status === 'today' && (
+1183-                  <div className="absolute top-0 bottom-0 w-0.5 bg-red-500 z-10" style={{ left: `${100 - progressPercent}%` }}></div>
+1184-                )}
+1185-                <span className="relative z-20">{section.name}</span>
+1186-              </button>
+1187-            );
+1188-          })}
+1189-        </div>
+1190-        {activeSection === 'all' && (
+1191-          <div className="flex gap-2 overflow-x-auto scrollbar-hide px-4 justify-center mt-3 pb-1">
+1192-            <button
+1193-              onClick={() => setBirdseyeView('all_day')}
+1194-              className={cn(
+1195-                "relative flex-1 max-w-[120px] px-2 py-1.5 rounded text-[10px] font-bold transition-colors border text-center",
+1196-                birdseyeView === 'all_day' ? "bg-gray-800 text-white border-gray-800 shadow-sm" : "border-[#E5E5E5] bg-white text-[#717171] hover:bg-[#FAFAFA]"
+1197-              )}
+1198-            >
+1199-              نمایش عادی
+1200-            </button>
+1201-            <button
+1202-              onClick={() => setBirdseyeView('glance')}
+1203-              className={cn(
+1204-                "relative flex-1 max-w-[120px] px-2 py-1.5 rounded text-[10px] font-bold transition-colors border text-center",
+1205-                birdseyeView === 'glance' ? "bg-gray-800 text-white border-gray-800 shadow-sm" : "border-[#E5E5E5] bg-white text-[#717171] hover:bg-[#FAFAFA]"
+1206-              )}
+1207-            >
+1208-              در یک نگاه
+1209-            </button>
+1210-            <button
+1211-              onClick={() => setBirdseyeView('weekly')}
+1212-              className={cn(
+1213-                "relative flex-1 max-w-[120px] px-2 py-1.5 rounded text-[10px] font-bold transition-colors border text-center",
+1214-                birdseyeView === 'weekly' ? "bg-gray-800 text-white border-gray-800 shadow-sm" : "border-[#E5E5E5] bg-white text-[#717171] hover:bg-[#FAFAFA]"
+1215-              )}
+1216-            >
+1217-              هفتگی
+1218-            </button>
+1219-          </div>
+1220-        )}
+1221-
+1222-      </div>
+1223-
+1224-      <div className="p-4 space-y-4">
+1225-        
+1226-
+1227-
+1228-        {activeSection === 'all' && (birdseyeView === 'glance' || birdseyeView === 'weekly') ? (
+1229-          <div className="space-y-3">
+1230-            <div className="flex flex-col gap-2 bg-[#F9F9F9] p-2 rounded border border-[#EEEEEE]">
+1231-              <div className="flex items-center justify-between">
+1232-                <span className="text-[10px] font-bold text-gray-600">منبع داده:</span>
+1233-                <div className="flex bg-white rounded border border-gray-200 overflow-hidden">
+1234-                  <button onClick={() => setGlanceMode('executed')} className={`px-3 py-1 text-[9px] font-bold transition-colors ${glanceMode === 'executed' ? 'bg-black text-white' : 'text-gray-500 hover:bg-gray-50'}`}>اجرا شده</button>
+1235-                  <button onClick={() => setGlanceMode('planned')} className={`px-3 py-1 text-[9px] font-bold transition-colors border-r border-gray-200 ${glanceMode === 'planned' ? 'bg-black text-white' : 'text-gray-500 hover:bg-gray-50'}`}>برنامه‌ریزی</button>
+1236-                </div>
+1237-              </div>
+1238-              <div className="flex items-center justify-between">
+1239-                <span className="text-[10px] font-bold text-gray-600">میزان جزئیات:</span>
+1240-                <div className="flex bg-white rounded border border-gray-200 overflow-hidden">
+1241-                  <button onClick={() => setGlanceDetail('dominant')} className={`px-3 py-1 text-[9px] font-bold transition-colors ${glanceDetail === 'dominant' ? 'bg-black text-white' : 'text-gray-500 hover:bg-gray-50'}`}>کار غالب</button>
+1242-                  <button onClick={() => setGlanceDetail('proportional')} className={`px-3 py-1 text-[9px] font-bold transition-colors border-r border-gray-200 ${glanceDetail === 'proportional' ? 'bg-black text-white' : 'text-gray-500 hover:bg-gray-50'}`}>تناسبی (همه)</button>
+1243-                </div>
+1244-              </div>
+1245-            </div>
+1246-            
+1247-            {birdseyeView === 'glance' && (
+1248-<div className="space-y-2">
+1249-            {dayPlan.sections.map((section, secIdx) => {
+1250-              const startHour = secIdx * 6;
+1251:              return (
+1252-                <div key={section.id} className="bg-white rounded-md border border-[#E5E5E5] shadow-sm overflow-hidden flex flex-col">
+1253-                  <div className="grid grid-cols-6 divide-x divide-x-reverse divide-[#EEEEEE]">
+1254-                    {Array.from({ length: 6 }).map((_, i) => {
+1255-                      const hourNum = startHour + i;
+1256-                      const hourStr = hourNum.toString();
+1257-                      
+1258-                      const hourSlots = slotsByHour[hourNum] || [];
+1259-                      
+1260-                      const taskMins: Record<string, number> = {};
+1261-                      let orderedTasks: string[] = [];
+1262-                      let totalHourMins = 0;
+1263-                      
+1264-                      if (glanceMode === 'executed') {
+1265-                        hourSlots.forEach(slot => {
+1266-                          if (slot.executedTaskId) {
+1267-                             const mins = isEffectiveTimeMode && slotAdjustments[slot.id] !== undefined ? slotAdjustments[slot.id] : (slot.timeSpentMinutes || 15);
+1268-                             taskMins[slot.executedTaskId] = (taskMins[slot.executedTaskId] || 0) + mins;
+1269-                             totalHourMins += mins;
+1270-                             if (!orderedTasks.includes(slot.executedTaskId)) orderedTasks.push(slot.executedTaskId);
+1271-                          }
+1272-                        });
+1273-                      } else {
+1274-                        // planned mode
+1275-                        hourSlots.forEach(slot => {
+1276-                           if (slot.plannedTaskId) {
+1277-                              taskMins[slot.plannedTaskId] = (taskMins[slot.plannedTaskId] || 0) + 15; // default each to 15 just to count occurrences
+1278-                              if (!orderedTasks.includes(slot.plannedTaskId)) orderedTasks.push(slot.plannedTaskId);
+1279-                           }
+1280-                        });
+1281-                      }
+1282-                      
+1283-                      // Calculate Dominant
+1284-                      let dominantTaskId = null;
+1285-                      let maxMins = 0;
+1286-                      Object.entries(taskMins).forEach(([taskId, mins]) => {
+1287-                         if (mins > maxMins) {
+1288-                            maxMins = mins as number;
+1289-                            dominantTaskId = taskId;
+1290-                         }
+1291-                      });
+1292-                      
+1293-                      // Helper to get task visual props
+1294-                      const getTaskVisuals = (tid: string) => {
+1295-                         let title = "";
+1296-                         let bgClass = "bg-transparent";
+1297-                         let textClass = "text-[#AAA]";
+1298-                         const task = getTask(tid);
+1299-                         if (task) {
+1300-                           title = task.title;
+1301-                           let currentTask = task;
+1302-                           let visited = new Set();
+1303-                           while (currentTask && currentTask.parentId && !visited.has(currentTask.id)) {
+1304-                              visited.add(currentTask.id);
+1305-                              currentTask = getTask(currentTask.parentId) || currentTask;
+1306-                           }
+1307-                           if (currentTask && currentTask.categoryId) {
+1308-                              const cat = categories.find(c => c.id === currentTask.categoryId);
+1309-                              if (cat && cat.color) {
+1310-                                 switch(cat.color) {
+1311-                                   case 'red': bgClass = 'bg-red-500'; textClass = 'text-white'; break;
+1312-                                   case 'green': bgClass = 'bg-green-500'; textClass = 'text-white'; break;
+1313-                                   case 'blue': bgClass = 'bg-blue-500'; textClass = 'text-white'; break;
+1314-                                   case 'yellow': bgClass = 'bg-yellow-400'; textClass = 'text-black'; break;
+1315-                                   case 'purple': bgClass = 'bg-purple-500'; textClass = 'text-white'; break;
+1316-                                   case 'brown': bgClass = 'bg-[#8B4513]'; textClass = 'text-white'; break;
+1317-                                   case 'cream': bgClass = 'bg-[#C2A878]'; textClass = 'text-black'; break;
+1318-                                   case 'black': bgClass = 'bg-gray-800'; textClass = 'text-white'; break;
+1319-                                   default: bgClass = 'bg-gray-400'; textClass = 'text-white';
+1320-                                 }
+1321-                              }
+1322-                           }
+1323-                         }
+1324-                         return { title, bgClass, textClass };
+1325-                      };
+1326-                      
+1327-                      let renderContent = null;
+1328-                      
+1329-                      if (glanceDetail === 'dominant') {
+1330-                          if (dominantTaskId) {
+1331-                             const vis = getTaskVisuals(dominantTaskId);
+1332-                             renderContent = (
+1333-                               <div className={cn("flex-1 p-0.5 flex items-center justify-center overflow-hidden h-full", vis.bgClass)}>
+1334-                                 <span className={cn("text-[8px] font-bold text-center leading-tight line-clamp-2", vis.textClass)}>{vis.title}</span>
+1335-                               </div>
+1336-                             );
+1337-                          } else {
+1338-                             renderContent = <div className="flex-1 bg-transparent h-full"></div>;
+1339-                          }
+1340-                      } else {
+1341-                          // Proportional
+1342-                          if (orderedTasks.length === 0) {
+1343-                             renderContent = <div className="flex-1 bg-transparent h-full"></div>;
+1344-                          } else {
+1345-                             renderContent = (
+1346-                               <div className="flex flex-col h-full w-full">
+1347-                                 {orderedTasks.map((tid, idx) => {
+1348-                                    const vis = getTaskVisuals(tid);
+1349-                                    let flexBasis = "100%";
+1350-                                    if (glanceMode === 'executed') {
+1351-                                       const m = taskMins[tid];
+1352-                                       const percentage = Math.max(10, Math.round((m / Math.max(60, totalHourMins)) * 100));
+1353-                                       flexBasis = `${percentage}%`;
+1354-                                    } else {
+1355-                                       // planned weights: first is large, second is half, rest are small
+1356-                                       if (orderedTasks.length === 1) flexBasis = '100%';
+1357-                                       else if (orderedTasks.length === 2) flexBasis = idx === 0 ? '66%' : '34%';
+1358-                                       else if (orderedTasks.length === 3) flexBasis = idx === 0 ? '50%' : '25%';
+1359-                                       else {
+1360-                                          if (idx === 0) flexBasis = '40%';
+1361-                                          else if (idx === 1) flexBasis = '20%';
+1362-                                          else flexBasis = `${40 / (orderedTasks.length - 2)}%`;
+1363-                                       }
+1364-                                    }
+1365-                                    
+1366:                                    return (
+1367-                                       <div key={tid} style={{ flexBasis, minHeight: '4px' }} className={cn("p-0.5 overflow-hidden flex items-center justify-center border-b border-white/20 last:border-0 shrink-0", vis.bgClass)}>
+1368-                                          <span className={cn("text-[7px] font-bold text-center leading-tight truncate px-0.5 max-w-full", vis.textClass)}>{vis.title}</span>
+1369-                                       </div>
+1370-                                    );
+1371-                                 })}
+1372-                               </div>
+1373-                             );
+1374-                          }
+1375-                      }
+1376-                      
+1377:                      return (
+1378-                        <div key={hourNum} className="flex flex-col h-[40px] overflow-hidden bg-gray-50/30">
+1379-                          {renderContent}
+1380-                        </div>
+1381-                      );
+1382-                    })}
+1383-                  </div>
+1384-                </div>
+1385-              );
+1386-            })}
+1387-</div>
+1388-)}
+1389-
+1390-            {birdseyeView === 'weekly' && (
+1391-              <div className={cn(
+1392-                "bg-white rounded border border-[#E5E5E5] shadow-sm overflow-hidden flex flex-col relative w-full touch-pan-x touch-pan-y",
+1393-                isWeeklyFullScreen ? "fixed inset-0 z-[100] h-[100dvh] rounded-none border-0" : "h-[65vh]"
+1394-              )}>
+1395-                <div className="flex bg-[#FAFAFA] border-b border-[#EEEEEE] shrink-0 sticky top-0 z-20">
+1396-                   <div className="w-8 shrink-0 border-l border-[#EEEEEE] flex flex-col items-center justify-center bg-gray-100/50 gap-1 py-1">
+1397-                     <button onClick={() => setIsWeeklyFullScreen(!isWeeklyFullScreen)} className="p-1 text-gray-500 hover:text-black transition-colors" title={isWeeklyFullScreen ? "خروج از تمام صفحه" : "تمام صفحه"}>
+1398-                       {isWeeklyFullScreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+1399-                     </button>
+1400-                     {glanceMode === 'planned' && (
+1401-                       <>
+1402-                         <button onClick={handleSaveRoutine} className="p-1 text-gray-500 hover:text-blue-600 transition-colors" title="ذخیره این هفته به عنوان روتین">
+1403-                           <Save className="w-3.5 h-3.5" />
+1404-                         </button>
+1405-                         <button onClick={() => setRoutineModalOpen(true)} className="p-1 text-gray-500 hover:text-green-600 transition-colors" title="اعمال یک روتین">
+1406-                           <Download className="w-3.5 h-3.5" />
+1407-                         </button>
+1408-                       </>
+1409-                     )}
+1410-                   </div>
+1411-                   {weekDays.map((d, i) => {
+1412-                      const isToday = format(d, 'yyyy-MM-dd') === format(getTehranDate(), 'yyyy-MM-dd');
+1413-                      const dayName = new Intl.DateTimeFormat('fa-IR', { weekday: 'short' }).format(d);
+1414:                      return (
+1415-                         <div key={i} className={`flex-1 flex flex-col items-center justify-center p-1 border-l border-[#EEEEEE] last:border-l-0 ${isToday ? 'bg-blue-50 text-blue-700' : 'text-gray-600'}`}>
+1416-                           <span className="text-[9px] font-bold">{dayName}</span>
+1417-                         </div>
+1418-                      );
+1419-                   })}
+1420-                </div>
+1421-                
+1422-                <div className="flex-1 overflow-auto relative">
+1423-                   <div className="min-w-full flex flex-col relative">
+1424-                      {Array.from({ length: 24 }).map((_, h) => {
+1425:                         return (
+1426-                           <div key={h} className="flex border-b border-[#EEEEEE] last:border-b-0 min-h-[24px]">
+1427-                             <div className="w-8 shrink-0 border-l border-[#EEEEEE] flex items-center justify-center bg-[#FAFAFA] text-[8px] font-mono text-gray-500 sticky right-0 z-10">
+1428-                               {h}:00
+1429-                             </div>
+1430-                             {weekDays.map((d, i) => {
+1431-                                const dateStr = format(d, 'yyyy-MM-dd');
+1432-                                const plan = dayPlans[dateStr];
+1433-                                
+1434-                                let taskMins: Record<string, number> = {};
+1435-                                let orderedTasks: string[] = [];
+1436-                                let totalMins = 0;
+1437-                                
+1438-                                if (plan) {
+1439-                                   const secIdx = Math.floor(h / 6);
+1440-                                   const section = plan.sections[secIdx];
+1441-                                   if (section) {
+1442-                                      const slots = section.slots.filter(s => s.hour === h);
+1443-                                      if (glanceMode === 'executed') {
+1444-                                         slots.forEach(slot => {
+1445-                                            if (slot.executedTaskId) {
+1446-                                               const mins = slot.timeSpentMinutes || 15;
+1447-                                               taskMins[slot.executedTaskId] = (taskMins[slot.executedTaskId] || 0) + mins;
+1448-                                               totalMins += mins;
+1449-                                               if (!orderedTasks.includes(slot.executedTaskId)) orderedTasks.push(slot.executedTaskId);
+1450-                                            }
+1451-                                         });
+1452-                                      } else {
+1453-                                         slots.forEach(slot => {
+1454-                                            if (slot.plannedTaskId) {
+1455-                                               taskMins[slot.plannedTaskId] = (taskMins[slot.plannedTaskId] || 0) + 15;
+1456-                                               if (!orderedTasks.includes(slot.plannedTaskId)) orderedTasks.push(slot.plannedTaskId);
+1457-                                            }
+1458-                                         });
+1459-                                      }
+1460-                                   }
+1461-                                }
+1462-                                
+1463-                                const getTaskVisuals = (tid: string) => {
+1464-                                   let title = "";
+1465-                                   let bgClass = "bg-transparent";
+1466-                                   const task = getTask(tid);
+1467-                                   if (task) {
+1468-                                     title = task.title;
+1469-                                     let currentTask = task;
+1470-                                     let visited = new Set();
+1471-                                     while (currentTask && currentTask.parentId && !visited.has(currentTask.id)) {
+1472-                                        visited.add(currentTask.id);
+1473-                                        currentTask = getTask(currentTask.parentId) || currentTask;
+1474-                                     }
+1475-                                     if (currentTask && currentTask.categoryId) {
+1476-                                        const cat = categories.find(c => c.id === currentTask.categoryId);
+1477-                                        if (cat && cat.color) {
+1478-                                           switch(cat.color) {
+1479-                                             case 'red': bgClass = 'bg-red-500'; break;
+1480-                                             case 'green': bgClass = 'bg-green-500'; break;
+1481-                                             case 'blue': bgClass = 'bg-blue-500'; break;
+1482-                                             case 'yellow': bgClass = 'bg-yellow-400'; break;
+1483-                                             case 'purple': bgClass = 'bg-purple-500'; break;
+1484-                                             case 'brown': bgClass = 'bg-[#8B4513]'; break;
+1485-                                             case 'cream': bgClass = 'bg-[#C2A878]'; break;
+1486-                                             case 'black': bgClass = 'bg-gray-800'; break;
+1487-                                             default: bgClass = 'bg-gray-400';
+1488-                                           }
+1489-                                        }
+1490-                                     }
+1491-                                   }
+1492-                                   return { title, bgClass };
+1493-                                };
+1494-                                
+1495-                                let renderContent = null;
+1496-                                let hoverText = "";
+1497-                                
+1498-                                if (glanceDetail === 'dominant') {
+1499-                                   let domId = null;
+1500-                                   let maxM = 0;
+1501-                                   Object.entries(taskMins).forEach(([tid, m]) => {
+1502-                                      if (m > maxM) { maxM = m; domId = tid; }
+1503-                                   });
+1504-                                   if (domId) {
+1505-                                      const vis = getTaskVisuals(domId);
+1506-                                      hoverText = vis.title;
+1507-                                      renderContent = <div className={`flex-1 w-full h-full ${vis.bgClass}`}></div>;
+1508-                                   }
+1509-                                } else {
+1510-                                   if (orderedTasks.length > 0) {
+1511-                                      hoverText = orderedTasks.map(tid => getTaskVisuals(tid).title).join(" | ");
+1512-                                      renderContent = (
+1513-                                        <div className="flex flex-col w-full h-full">
+1514-                                          {orderedTasks.map((tid, idx) => {
+1515-                                             const vis = getTaskVisuals(tid);
+1516-                                             let fb = "100%";
+1517-                                             if (glanceMode === 'executed') {
+1518-                                                const p = Math.max(10, Math.round((taskMins[tid] / Math.max(60, totalMins)) * 100));
+1519-                                                fb = `${p}%`;
+1520-                                             } else {
+1521-                                                if (orderedTasks.length === 1) fb = '100%';
+1522-                                                else if (orderedTasks.length === 2) fb = idx === 0 ? '66%' : '34%';
+1523-                                                else if (orderedTasks.length === 3) fb = idx === 0 ? '50%' : '25%';
+1524-                                                else fb = idx === 0 ? '40%' : (idx === 1 ? '20%' : `${40/(orderedTasks.length-2)}%`);
+1525-                                             }
+1526-                                             return <div key={tid} style={{ flexBasis: fb, minHeight: '4px' }} className={`w-full border-b border-white/20 last:border-b-0 ${vis.bgClass}`}></div>;
+1527-                                          })}
+1528-                                        </div>
+1529-                                      );
+1530-                                   }
+1531-                                }
+1532-                                
+1533:                                return (
+1534-                                  <div 
+1535-                                    key={i} 
+1536-                                    className="flex-1 border-l border-[#EEEEEE] last:border-l-0 p-0.5 relative"
+1537-                                    onClick={(e) => {
+1538-                                      e.stopPropagation();
+1539-                                      if (glanceMode === 'planned') {
+1540-                                        const secIdx = Math.floor(h / 6);
+1541-                                        // Open the detail modal instead of direct task assignment
+1542-                                        setWeeklyHourModal({
+1543-                                          isOpen: true,
+1544-                                          dateStr: dateStr,
+1545-                                          sectionId: `sec-${secIdx}`,
+1546-                                          hour: h
+1547-                                        });
+1548-                                      } else {
+1549-                                        if (hoverText) {
+1550-                                          const rect = e.currentTarget.getBoundingClientRect();
+1551-                                          setWeeklyTooltip({ x: rect.left + rect.width / 2, y: rect.top, text: hoverText });
+1552-                                        } else {
+1553-                                          setWeeklyTooltip(null);
+1554-                                        }
+1555-                                      }
+1556-                                    }}
+1557-                                  >
+1558-                                    <div className="w-full h-full rounded-[1px] overflow-hidden bg-gray-50/50 flex flex-col">
+1559-                                      {renderContent}
+1560-                                    </div>
+1561-                                  </div>
+1562-                                );
+1563-                             })}
+1564-                           </div>
+1565-                         );
+1566-                      })}
+1567-                </div>
+1568-              </div>
+1569-            </div>
+1570-          )}
+1571-        </div>
+1572-
+1573-        ) : (
+1574-<div className="bg-white rounded border border-[#E5E5E5] shadow-sm overflow-hidden">
+1575-          {/* Header */}
+1576-          <div className="flex bg-[#FAFAFA] border-b border-[#EEEEEE] p-2 text-center items-center">
+1577-            <div className="w-[36px] shrink-0 text-[9px] font-bold text-[#888] uppercase tracking-widest">ساعت</div>
+1578-            <div className="flex-1 grid grid-cols-[16px_1fr_1fr_32px_32px] gap-1 items-center">
+1579-              <div></div>
+1580-              <div className="text-[9px] font-bold text-[#888] uppercase tracking-widest">برنامه</div>
+1581-              <div className="text-[9px] font-bold text-[#888] uppercase tracking-widest">اجرا</div>
+1582-              <div className="text-[9px] font-bold text-[#888] uppercase tracking-widest">زمان</div>
+1583-              <div className="text-[9px] font-bold text-[#888] uppercase tracking-widest">کیفیت</div>
+1584-            </div>
+1585-          </div>
+1586-          
+1587-          {/* Rows by Hour */}
+1588-          <div className="flex flex-col gap-3 px-3 pb-6 pt-3">
+1589-            {Object.entries(slotsByHour).map(([hourStr, slots]) => {
+1590-              const hourNum = Number(hourStr);
+1591-              const computedSectionId = `sec-${Math.floor(hourNum / 6)}`;
+1592-              const isCurrentHour = dateStatus === 'today' && nowTehran.getHours() === hourNum;
+1593-              const currentMinutePrecision = Math.floor(nowTehran.getMinutes() / 10) * 10;
+1594-              const topPercent = (currentMinutePrecision / 60) * 100;
+1595-              const hourBgClass = getHourColorClass(slots);
+1596-              
+1597-              const isPastHour = dateStatus === 'past' || (dateStatus === 'today' && hourNum < nowTehran.getHours());
+1598-              const totalTracked = slots.reduce((sum, slot) => sum + (isEffectiveTimeMode && slot.executedTaskId && slotAdjustments[slot.id] !== undefined ? slotAdjustments[slot.id] : (slot.timeSpentMinutes || (slot.executedTaskId ? 15 : 0))), 0);
+1599-
+1600:              return (
+1601-              <div key={hourStr} className={cn("flex border border-[#E0E0E0] rounded shadow-sm overflow-hidden relative", hourBgClass)}>
+1602-                {/* Hour label */}
+1603-                <div className={cn("w-[40px] shrink-0 flex flex-col items-center py-2 border-l border-[#E0E0E0] relative", hourBgClass === 'bg-white' ? 'bg-[#FAFAFA]' : 'bg-transparent')}>
+1604-                  {isCurrentHour && (
+1605-                    <div 
+1606-                      className="absolute left-0 right-0 z-0 flex items-center pointer-events-none"
+1607-                      style={{ top: `${topPercent}%`, transform: 'translateY(-50%)' }}
+1608-                    >
+1609-                      <div className="w-1.5 h-1.5 rounded-full bg-red-500 absolute -right-0.5 shadow-sm"></div>
+1610-                      <div className="h-[2px] bg-red-500 w-full opacity-70 shadow-sm"></div>
+1611-                    </div>
+1612-                  )}
+1613-                  <span className="text-[10px] font-mono font-bold text-[#666] mb-2">
+1614-                    {hourStr.padStart(2, '0')}:00
+1615-                  </span>
+1616-                  
+1617-                  <div className="flex-1 flex flex-col items-center justify-center gap-1.5 w-full">
+1618-                    {totalTracked === 0 && isPastHour && (
+1619-                      <AlertCircle className="w-3.5 h-3.5 text-red-400" title="پایش نشده" />
+1620-                    )}
+1621-                    {totalTracked > 0 && totalTracked < 60 && (
+1622-                      <span className="text-[9px] font-bold text-orange-600 bg-orange-100 px-1 py-0.5 rounded border border-orange-200" title="کسری پایش">-{60 - totalTracked}</span>
+1623-                    )}
+1624-                    {totalTracked === 60 && (
+1625-                      <CheckCircle2 className="w-4 h-4 text-green-500" title="پایش کامل" />
+1626-                    )}
+1627-                    {totalTracked > 60 && (
+1628-                      <span className="text-[9px] font-bold text-red-700 bg-red-100 px-1 py-0.5 rounded border border-red-200" title="بیش از ۶۰ دقیقه!">+{totalTracked - 60}</span>
+1629-                    )}
+1630-                  </div>
+1631-                  
+1632-                  {slots.length < 10 && (
+1633-                    <button
+1634-                      onClick={() => addSlot(dateStr, computedSectionId, Number(hourStr))}
+1635-                      className="p-1 mt-2 hover:bg-black/5 transition-colors rounded"
+1636-                    >
+1637-                      <Plus className="w-3.5 h-3.5 text-[#888]" />
+1638-                    </button>
+1639-                  )}
+1640-                </div>
+1641-
+1642-                {/* Rows for this hour */}
+1643-                <div className="flex-1 flex flex-col divide-y divide-[#F0F0F0]">
+1644-                  {slots.map((slot, index) => {
+1645-                    const plannedTask = getTask(slot.plannedTaskId);
+1646-                    const executedTask = getTask(slot.executedTaskId);
+1647-                    const isTaller = index < 2;
+1648-
+1649:                    return (
+1650-                      <div key={slot.id} className={cn(
+1651-                        "grid grid-cols-[16px_1fr_1fr_32px_32px] gap-1 p-1 items-center hover:bg-black/5 transition-colors",
+1652-                        isTaller ? "min-h-[36px]" : "min-h-[28px]"
+1653-                      )}>
+1654-                        {/* Action (Clear / Delete) */}
+1655-                        <div className="flex items-center justify-center">
+1656-                          {(!plannedTask && !executedTask) ? (
+1657-                            slots.length > 2 && (
+1658-                              <button 
+1659-                                onClick={() => removeSlot(dateStr, computedSectionId, slot.id)}
+1660-                                className="text-red-300 hover:text-red-500 transition-colors p-1"
+1661-                              >
+1662-                                <Trash2 className="w-3 h-3" />
+1663-                              </button>
+1664-                            )
+1665-                          ) : (
+1666-                            <button 
+1667-                              onClick={() => clearSlot(dateStr, computedSectionId, slot.id)}
+1668-                              className="text-[#CCC] hover:text-[#888] transition-colors p-1"
+1669-                            >
+1670-                              <X className="w-3 h-3" />
+1671-                            </button>
+1672-                          )}
+1673-                        </div>
+1674-
+1675-                        {/* Planned */}
+1676-                        <button 
+1677-                          onClick={() => setTaskModal({ isOpen: true, sectionId: computedSectionId, slotId: slot.id, type: 'planned' })}
+1678-                          className={cn(
+1679-                            "h-full rounded border flex items-center justify-center px-1 text-[9px] font-medium leading-tight",
+1680-                            plannedTask 
+1681-                              ? "bg-[#FAFAFA] border-[#EEEEEE] text-[#444]" 
+1682-                              : "border-dashed border-[#CCC] text-[#AAA] hover:bg-[#FDFDFD]"
+1683-                          )}
+1684-                        >
+1685-                          {plannedTask ? <span className="line-clamp-2 w-full text-right">{plannedTask.title}</span> : ""}
+1686-                        </button>
+1687-
+1688-                        {/* Executed */}
+1689-                        <div className="h-full flex flex-col relative min-w-0">
+1690-                          <button 
+1691-                            onClick={() => setTaskModal({ isOpen: true, sectionId: computedSectionId, slotId: slot.id, type: 'executed' })}
+1692-                            className={cn(
+1693-                              "flex-1 rounded border flex items-center justify-center px-1 text-[9px] font-bold leading-tight",
+1694-                              executedTask 
+1695-                                ? "bg-white border-[#E5E5E5] text-[#1A1A1A] shadow-sm" 
+1696-                                : "border-dashed border-[#CCC] text-[#AAA] hover:bg-[#FDFDFD]"
+1697-                            )}
+1698-                          >
+1699-                            {executedTask ? <span className="line-clamp-2 w-full text-right">{executedTask.title}</span> : ""}
+1700-                          </button>
+1701-                          {!executedTask && plannedTask && (
+1702-                             <button
+1703-                               onClick={() => updateSlot(dateStr, computedSectionId, slot.id, { executedTaskId: plannedTask.id })}
+1704-                               className="absolute -bottom-1 -left-1 bg-black text-white text-[7px] font-bold px-1 rounded shadow z-10 opacity-80 hover:opacity-100"
+1705-                             >
+1706-                               همان
+1707-                             </button>
+1708-                          )}
+1709-                        </div>
+1710-
+1711-                        {/* Time */}
+1712-                        <div className="relative h-full flex items-stretch">
+1713-                          <button
+1714-                            onClick={() => executedTask && setTimeModal({ isOpen: true, sectionId: computedSectionId, slotId: slot.id })}
+1715-                            disabled={!executedTask}
+1716-                            className={cn(
+1717-                              "w-full h-full rounded border flex items-center justify-center text-[9px] font-mono relative",
+1718-                              slot.timeSpentMinutes 
+1719-                                ? "bg-green-50 border-green-200 text-green-700 font-bold" 
+1720-                                : executedTask ? "bg-white border-[#E5E5E5] text-[#888] hover:bg-[#FAFAFA]" : "bg-transparent border-transparent text-transparent"
+1721-                            )}
+1722-                          >
+1723-                            {slot.timeSpentMinutes ? slot.timeSpentMinutes : executedTask ? '--' : ''}
+1724-                          </button>
+1725-                          {isEffectiveTimeMode && slotAdjustments[slot.id] !== undefined && slotAdjustments[slot.id] !== (slot.timeSpentMinutes || (slot.executedTaskId ? 15 : 0)) && (() => {
+1726-                            const rawMins = slot.timeSpentMinutes || (slot.executedTaskId ? 15 : 0);
+1727-                            const adjMins = slotAdjustments[slot.id];
+1728-                            const badgeColor = adjMins > rawMins ? 'bg-green-700' : 'bg-rose-800';
+1729:                            return (
+1730-                              <div className={`absolute -top-1 -right-1.5 ${badgeColor} text-white text-[7px] leading-none px-1 py-0.5 rounded shadow-sm z-10 font-bold`}>
+1731-                                {adjMins}
+1732-                              </div>
+1733-                            );
+1734-                          })()}
+1735-                        </div>
+1736-
+1737-                        {/* Quality */}
+1738-                        <button
+1739-                          onClick={() => executedTask && setQualityModal({ isOpen: true, sectionId: computedSectionId, slotId: slot.id })}
+1740-                          disabled={!executedTask}
+1741-                          className={cn(
+1742-                            "h-full rounded border flex items-center justify-center text-[9px] font-bold",
+1743-                            slot.quality === 'good' ? "bg-green-50 border-green-200 text-green-700" :
+1744-                            slot.quality === 'medium' ? "bg-yellow-50 border-yellow-200 text-yellow-700" :
+1745-                            slot.quality === 'bad' ? "bg-red-50 border-red-200 text-red-700" :
+1746-                            executedTask ? "bg-white border-[#E5E5E5] text-[#888] hover:bg-[#FAFAFA]" : "bg-transparent border-transparent text-transparent"
+1747-                          )}
+1748-                        >
+1749-                          {slot.quality === 'good' ? 'خ' :
+1750-                           slot.quality === 'medium' ? 'م' :
+1751-                           slot.quality === 'bad' ? 'ب' :
+1752-                           executedTask ? '--' : ''}
+1753-                        </button>
+1754-
+1755-                      </div>
+1756-                    );
+1757-                  })}
+1758-                  
+1759-                  {/* Plus button moved to hour column */}
+1760-                </div>
+1761-              </div>
+1762-            );
+1763-          })}
+1764-          </div>
+1765-        </div>
+1766-        )}
+1767-      </div>
+1768-
+1769-      
+1770-      {weeklyTooltip && (
+1771-        <div 
+1772-           className="fixed z-[200] bg-gray-900 text-white text-[10px] p-2 rounded shadow-xl whitespace-pre-wrap pointer-events-none transform -translate-x-1/2 -translate-y-full max-w-[200px] text-center leading-tight"
+1773-           style={{ left: weeklyTooltip.x, top: weeklyTooltip.y - 8 }}
+1774-        >
+1775-          {weeklyTooltip.text}
+1776-          <div className="absolute left-1/2 -bottom-1 -translate-x-1/2 border-[4px] border-transparent border-t-gray-900"></div>
+1777-        </div>
+1778-      )}
+1779-
+1780-      {saveRoutineModalOpen && (
+1781-        <div className="fixed inset-0 bg-black/50 z-[200] flex flex-col items-center justify-center p-4" onClick={() => setSaveRoutineModalOpen(false)}>
+1782-           <div className="bg-white rounded-lg shadow-xl w-full max-w-sm overflow-hidden p-4" onClick={e => e.stopPropagation()}>
+1783-              <h3 className="font-bold text-sm mb-3">ذخیره به عنوان روتین</h3>
+1784-              <input 
+1785-                 type="text"
+1786-                 autoFocus
+1787-                 placeholder="نام این روتین (مثلاً: برنامه درسی)"
+1788-                 className="w-full border border-gray-200 rounded px-3 py-2 text-sm mb-4"
+1789-                 value={routineNameInput}
+1790-                 onChange={e => setRoutineNameInput(e.target.value)}
+1791-                 onKeyDown={e => {
+1792-                    if (e.key === 'Enter' && routineNameInput.trim()) {
+1793-                       executeSaveRoutine(routineNameInput.trim());
+1794-                    }
+1795-                 }}
+1796-              />
+1797-              <div className="flex gap-2 justify-end">
+1798-                 <button className="px-3 py-1.5 text-xs font-bold text-gray-500 bg-gray-100 rounded hover:bg-gray-200" onClick={() => setSaveRoutineModalOpen(false)}>انصراف</button>
+1799-                 <button className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700" onClick={() => {
+1800-                    if (routineNameInput.trim()) executeSaveRoutine(routineNameInput.trim());
+1801-                 }}>ذخیره روتین</button>
+1802-              </div>
+1803-           </div>
+1804-        </div>
+1805-      )}
+1806-      {routineModalOpen && (
+1807-        <div className="fixed inset-0 bg-black/50 z-[200] flex flex-col items-center justify-center p-4" onClick={() => setRoutineModalOpen(false)}>
+1808-           <div className="bg-white rounded-lg shadow-xl w-full max-w-sm overflow-hidden" onClick={e => e.stopPropagation()}>
+1809-              <div className="p-3 border-b border-gray-100 font-bold text-sm text-center">انتخاب روتین</div>
+1810-              <div className="p-4 space-y-2 max-h-[60vh] overflow-y-auto">
+1811-                 {(!weeklyRoutines || weeklyRoutines.length === 0) ? (
+1812-                    <div className="text-center text-xs text-gray-500 py-4">هیچ روتینی ذخیره نشده است. ابتدا یک هفته را برنامه‌ریزی کرده و سپس دکمه ذخیره روتین را بزنید.</div>
+1813-                 ) : (
+1814-                    weeklyRoutines.map(r => (
+1815-                       <button 
+1816-                         key={r.id} 
+1817-                         className="w-full text-right p-3 rounded border border-gray-200 hover:bg-gray-50 text-sm font-bold flex justify-between items-center"
+1818-                         onClick={() => {
+1819-                            if (true) {
+1820-                               weekDays.forEach((d, i) => {
+1821-                                  const dateStr = format(d, 'yyyy-MM-dd');
+1822-                                  const dayData = r.days[i];
+1823-                                  if (dayData) {
+1824-                                     // Ensure plan exists
+1825-                                     updateSlot(dateStr, 'sec-0', 'dummy', {});
+1826-                                     setTimeout(() => {
+1827-                                        const plan = useAppStore.getState().dayPlans[dateStr];
+1828-                                        if (plan) {
+1829-                                           dayData.forEach(hd => {
+1830-                                              const secIdx = Math.floor(hd.hour / 6);
+1831-                                              const section = plan.sections[secIdx];
+1832-                                              if (section) {
+1833-                                                 const slots = section.slots.filter(s => s.hour === hd.hour);
+1834-                                                 slots.forEach((s, sIdx) => {
+1835-                                                    const savedSlot = hd.slots[sIdx];
+1836-                                                    if (savedSlot) {
+1837-                                                       updateSlot(dateStr, section.id, s.id, { plannedTaskId: savedSlot.plannedTaskId });
+1838-                                                    }
+1839-                                                 });
+1840-                                              }
+1841-                                           });
+1842-                                        }
+1843-                                     }, 100);
+1844-                                  }
+1845-                               });
+1846-                               setRoutineModalOpen(false);
+1847-                            }
+1848-                         }}
+1849-                       >
+1850-                         <span>{r.name}</span>
+1851-                         <Download className="w-4 h-4 text-gray-400" />
+1852-                       </button>
+1853-                    ))
+1854-                 )}
+1855-              </div>
+1856-              <div className="p-3 border-t border-gray-100 bg-gray-50 text-center">
+1857-                 <button className="text-xs font-bold text-gray-500 hover:text-black" onClick={() => setRoutineModalOpen(false)}>بستن</button>
+1858-              </div>
+1859-           </div>
+1860-        </div>
+1861-      )}
+1862-      <DatePickerModal
+1863-        isOpen={isDatePickerOpen}
+1864-        onClose={() => setIsDatePickerOpen(false)}
+1865-        currentGy={currentDate.getFullYear()}
+1866-        currentGm={currentDate.getMonth() + 1}
+1867-        currentGd={currentDate.getDate()}
+1868-        onSelect={(y, m, d) => {
+1869-          setCurrentDate(new Date(y, m - 1, d));
+1870-        }}
+1871-      />
+1872-
+1873-      {weeklyHourModal.isOpen && (
+1874-        <WeeklyHourDetailModal 
+1875-           isOpen={weeklyHourModal.isOpen}
+1876-           onClose={() => setWeeklyHourModal({ isOpen: false })}
+1877-           dateStr={weeklyHourModal.dateStr}
+1878-           sectionId={weeklyHourModal.sectionId}
+1879-           hour={weeklyHourModal.hour}
+1880-           setTaskModal={setTaskModal}
+1881-           setTimeModal={setTimeModal}
+1882-           setQualityModal={setQualityModal}
+1883-        />
+1884-      )}
+1885-      <TaskSelectModal 
+1886-        isOpen={taskModal.isOpen}
+1887-        onClose={() => setTaskModal({ isOpen: false })}
+1888-        onSelect={(taskId) => {
+1889-          const targetDate = taskModal.dateStr || dateStr;
+1890-          if (taskModal.sectionId && taskModal.type) {
+1891-            if (taskModal.hour !== undefined) {
+1892-              const plan = dayPlans[targetDate];
+1893-              const section = plan?.sections.find(s => s.id === taskModal.sectionId);
+1894-              if (section) {
+1895-                const slots = section.slots.filter(s => s.hour === taskModal.hour);
+1896-                slots.forEach(s => {
+1897-                  updateSlot(targetDate, taskModal.sectionId!, s.id, {
+1898-                    [taskModal.type === 'planned' ? 'plannedTaskId' : 'executedTaskId']: taskId
+1899-                  });
+1900-                });
+1901-              } else {
+1902-                 // if plan doesn't exist, calling updateSlot for a dummy slotId will create it. Then we can do it properly.
+1903-                 updateSlot(targetDate, taskModal.sectionId, 'dummy', {});
+1904-                 setTimeout(() => {
+1905-                    const newPlan = dayPlans[targetDate];
+1906-                    const newSec = newPlan?.sections.find(s => s.id === taskModal.sectionId);
+1907-                    if (newSec) {
+1908-                      const newSlots = newSec.slots.filter(s => s.hour === taskModal.hour);
+1909-                      newSlots.forEach(s => {
+1910-                        updateSlot(targetDate, taskModal.sectionId!, s.id, {
+1911-                          [taskModal.type === 'planned' ? 'plannedTaskId' : 'executedTaskId']: taskId
+1912-                        });
+1913-                      });
+1914-                    }
+1915-                 }, 0);
+1916-              }
+1917-            } else if (taskModal.slotId) {
+1918-              updateSlot(targetDate, taskModal.sectionId, taskModal.slotId, {
+1919-                [taskModal.type === 'planned' ? 'plannedTaskId' : 'executedTaskId']: taskId
+1920-              });
+1921-            }
+1922-          }
+1923-        }}
+1924-        title={taskModal.type === 'planned' ? "تسک برنامه ریزی" : "تسک اجرا شده"}
+1925-      />
+1926-
+1927-      <TimeSelectModal 
+1928-        isOpen={timeModal.isOpen}
+1929-        onClose={() => setTimeModal({ isOpen: false })}

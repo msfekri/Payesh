@@ -1,0 +1,35 @@
+          <div className="flex items-center justify-between relative z-10 gap-2">
+            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+              {/* Priority and Effort Column */}
+              {(task.priority !== 'none' || task.effortType !== 'none') && (
+                 <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
+                    {task.priority !== 'none' ? (
+                       <div className={cn("w-3.5 h-3.5 flex items-center justify-center rounded-[3px] text-[9px] font-black leading-none", 
+                          task.priority === 'high' ? "bg-red-200 text-red-800" : 
+                          task.priority === 'medium' ? "bg-orange-200 text-orange-800" : 
+                          "bg-blue-200 text-blue-800"
+                       )} title={priorityLabels[task.priority]}>
+                          {task.priority === 'high' ? '۱' : task.priority === 'medium' ? '۲' : '۳'}
+                       </div>
+                    ) : <div className="w-3.5 h-3.5" />}
+                    
+                    {task.effortType !== 'none' ? (
+                       <div className={cn("w-3.5 h-3.5 flex items-center justify-center rounded-[3px]", 
+                          task.effortType === 'focused' ? "bg-purple-200 text-purple-800" : 
+                          task.effortType === 'light' ? "bg-emerald-200 text-emerald-800" : 
+                          "bg-amber-200 text-amber-800"
+                       )} title={effortLabels[task.effortType]}>
+                          {task.effortType === 'focused' ? <Brain className="w-2.5 h-2.5" /> : 
+                           task.effortType === 'light' ? <Feather className="w-2.5 h-2.5" /> : 
+                           <Timer className="w-2.5 h-2.5" />}
+                       </div>
+                    ) : <div className="w-3.5 h-3.5" />}
+                 </div>
+              )}
+
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const nextStatus = task.status === 'completed' ? 'expired' : task.status === 'expired' ? 'todo' : 'completed';
+                  updateTask(task.id, { status: nextStatus });
+                }}
