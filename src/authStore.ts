@@ -13,10 +13,15 @@ import {
   pullFullSnapshotFromCloud,
   pushFullSnapshotToCloud,
   flushSyncQueue,
+  flushFinanceQueue,
   getPendingSyncCount,
+  mergeSnapshots,
+  enqueueSync,
+  clearSyncQueues,
+  type PulledCloudResult,
 } from './lib/syncQueue';
 import { useAppStore, runWithoutCloudSync, DEFAULT_WORK_DOMAINS, DEFAULT_DOMAIN_WRAPPERS } from './store';
-import { safeAuthStorage } from './lib/safeStorage';
+import { safeAuthStorage, idbRemove } from './lib/safeStorage';
 
 const LOCAL_PREFS_KEY = 'payesh-local-prefs-v1';
 
@@ -69,6 +74,7 @@ interface AuthState {
   signOut: () => Promise<void>;
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   pushLocalBackupToCloud: () => Promise<boolean>;
+  clearOfflineCacheAndRefetch: () => Promise<{ ok: boolean; message: string }>;
   updateDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
   refreshOnlineStatus: () => void;
 }
@@ -443,49 +449,126 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     set({ isSyncing: true });
     try {
-      // 1. Flush any pending offline changes first
-      await flushSyncQueue();
+      // 1. Flush pending Payesh & Finance offline changes first
+      await Promise.all([flushSyncQueue(), flushFinanceQueue()]);
 
-      // 2. Pull latest snapshot from Supabase
+      // 2. Pull cloud snapshot with updated_at metadata
       const cloud = await pullFullSnapshotFromCloud(prof.id);
       if (!cloud) {
         return { ok: false, message: 'خطا در ارتباط با سرور.' };
       }
 
+      const st = useAppStore.getState();
+
       if (cloud.empty) {
-        // First time cloud user: upload local data if any exists
-        const st = useAppStore.getState();
         if (st.tasks.length > 0 || st.categories.length > 0 || Object.keys(st.dayPlans).length > 0) {
           await get().pushLocalBackupToCloud();
         }
         return { ok: true, message: 'داده‌های دستگاه با حساب ابری همگام شد.' };
       }
 
-      // Apply cloud snapshot without echoing back
+      const cloudData = cloud as PulledCloudResult;
+
+      // 3. True two-way record-level merge (prevents one device wiping another!)
+      const { merged, tasksToPush, daysToPush, segmentsToPush, stats } = mergeSnapshots(
+        {
+          categories: st.categories,
+          workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
+          domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
+          weeklyRoutines: st.weeklyRoutines,
+          savedFilters: st.savedFilters,
+          annualProjects: st.annualProjects,
+          annualStartDate: st.annualStartDate,
+          selectedYear: st.selectedYear || 1405,
+          isEffectiveTimeMode: st.isEffectiveTimeMode,
+          plannerColorMode: st.plannerColorMode,
+          tasks: st.tasks,
+          dayPlans: st.dayPlans,
+          segments: st.segments || [],
+        },
+        cloudData
+      );
+
+      // 4. Apply merged result without echoing everything back
       runWithoutCloudSync(() => {
         useAppStore.setState({
-          categories: cloud.categories,
-          workDomains: cloud.workDomains.length > 0 ? cloud.workDomains : DEFAULT_WORK_DOMAINS,
-          domainWrappers: cloud.domainWrappers.length > 0 ? cloud.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
-          weeklyRoutines: cloud.weeklyRoutines,
-          savedFilters: cloud.savedFilters,
-          annualProjects: cloud.annualProjects,
-          annualStartDate: cloud.annualStartDate,
-          selectedYear: cloud.selectedYear,
-          isEffectiveTimeMode: cloud.isEffectiveTimeMode,
-          plannerColorMode: cloud.plannerColorMode,
-          tasks: cloud.tasks,
-          dayPlans: cloud.dayPlans,
-          segments: cloud.segments,
+          categories: merged.categories,
+          workDomains: merged.workDomains.length > 0 ? merged.workDomains : DEFAULT_WORK_DOMAINS,
+          domainWrappers: merged.domainWrappers.length > 0 ? merged.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
+          weeklyRoutines: merged.weeklyRoutines,
+          savedFilters: merged.savedFilters,
+          annualProjects: merged.annualProjects,
+          annualStartDate: merged.annualStartDate,
+          selectedYear: merged.selectedYear,
+          isEffectiveTimeMode: merged.isEffectiveTimeMode,
+          plannerColorMode: merged.plannerColorMode,
+          tasks: merged.tasks,
+          dayPlans: merged.dayPlans,
+          segments: merged.segments,
         });
       });
 
+      // 5. Push ONLY locally newer / cloud-missing records back up
+      if (tasksToPush.length > 0 || daysToPush.length > 0 || segmentsToPush.length > 0) {
+        tasksToPush.forEach((t) => enqueueSync({ type: 'task_upsert', id: t.id, data: t }));
+        daysToPush.forEach((d) => enqueueSync({ type: 'day_upsert', date: d.date, data: d.data }));
+        segmentsToPush.forEach((s) => enqueueSync({ type: 'segment_upsert', id: s.id, data: s }));
+        await flushSyncQueue();
+      }
+
       touchLastActive();
       set({ status: 'authenticated', pendingSyncCount: getPendingSyncCount() });
-      return { ok: true, message: 'همگام‌سازی انجام شد.' };
+      const msg =
+        stats.pushedLocalTasks > 0 || stats.pushedLocalDays > 0
+          ? `ادغام دوطرفه انجام شد (${stats.pushedLocalTasks} تسک و ${stats.pushedLocalDays} روز محلی حفظ و ارسال شد).`
+          : 'همگام‌سازی دوطرفه با موفقیت انجام شد.';
+      return { ok: true, message: msg };
     } finally {
       set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
     }
+  },
+
+  clearOfflineCacheAndRefetch: async () => {
+    const prof = get().profile;
+    await clearSyncQueues();
+    await idbRemove('daily-planner-storage-v2');
+    await idbRemove('payesh-finance-storage-v1');
+    try {
+      localStorage.removeItem('daily-planner-storage-v2');
+    } catch {
+      // ignore
+    }
+
+    if (prof && navigator.onLine) {
+      set({ isSyncing: true });
+      try {
+        const cloud = await pullFullSnapshotFromCloud(prof.id);
+        if (cloud && !cloud.empty) {
+          const cloudData = cloud as PulledCloudResult;
+          runWithoutCloudSync(() => {
+            useAppStore.setState({
+              categories: cloudData.categories,
+              workDomains: cloudData.workDomains.length > 0 ? cloudData.workDomains : DEFAULT_WORK_DOMAINS,
+              domainWrappers: cloudData.domainWrappers.length > 0 ? cloudData.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
+              weeklyRoutines: cloudData.weeklyRoutines,
+              savedFilters: cloudData.savedFilters,
+              annualProjects: cloudData.annualProjects,
+              annualStartDate: cloudData.annualStartDate,
+              selectedYear: cloudData.selectedYear,
+              isEffectiveTimeMode: cloudData.isEffectiveTimeMode,
+              plannerColorMode: cloudData.plannerColorMode,
+              tasks: cloudData.tasks,
+              dayPlans: cloudData.dayPlans,
+              segments: cloudData.segments,
+            });
+          });
+        }
+        return { ok: true, message: 'حافظه آفلاین پاک شد و آخرین نسخه از ابر دریافت شد.' };
+      } finally {
+        set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
+      }
+    }
+    return { ok: true, message: 'حافظه آفلاین دستگاه پاک‌سازی شد.' };
   },
 
   updateDisplayName: async (displayName) => {

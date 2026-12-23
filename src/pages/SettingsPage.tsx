@@ -18,17 +18,19 @@ import {
   Pencil,
   Cloud,
   Sun,
-  Moon
+  Moon,
+  HardDrive
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { CategoriesManagement } from '../components/CategoriesManagement';
 import { AnnualProjectsTab } from '../components/AnnualProjectsTab';
 import { YearSelectionSetting } from '../components/YearSelectionSetting';
 import { WeeklyRoutineEditorModal } from '../components/WeeklyRoutineEditorModal';
+import { OfflineStorageManager } from '../components/OfflineStorageManager';
 import { cn, toPersianDigits } from '../lib/utils';
 import { useAuthStore } from '../authStore';
 
-type SettingsSection = 'year' | 'categories' | 'annual' | 'backup' | 'routines' | 'reset' | null;
+type SettingsSection = 'year' | 'categories' | 'annual' | 'backup' | 'storage' | 'routines' | 'reset' | null;
 
 export function SettingsPage() {
   const store = useAppStore();
@@ -156,6 +158,15 @@ export function SettingsPage() {
       subtitle: 'دریافت و بازیابی فایل JSON',
       icon: Database,
       iconBg: 'bg-blue-50 text-blue-600',
+      badge: undefined,
+      badgeColor: '',
+    },
+    {
+      id: 'storage' as const,
+      title: 'حافظه آفلاین و مدل صوتی',
+      subtitle: 'مشاهده حجم، سبک‌سازی و مدیریت کش TinyASR',
+      icon: HardDrive,
+      iconBg: 'bg-purple-50 text-purple-600',
       badge: undefined,
       badgeColor: '',
     },
@@ -387,6 +398,13 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* SUB-PAGE 3.5: OFFLINE STORAGE MANAGER */}
+        {activeSection === 'storage' && (
+          <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 sm:p-6 shadow-sm">
+            <OfflineStorageManager />
           </div>
         )}
 

@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { format } from 'date-fns';
 import { safeAsyncStorage } from './lib/safeStorage';
 import { enqueueSync } from './lib/syncQueue';
+import { pruneEmptyDayPlanSlots } from './lib/pruneUtils';
 
 // One-time cleanup of bloated historical undo snapshots from previous localStorage versions
 try {
@@ -81,6 +82,7 @@ export interface TimeSegment {
   endMinute?: number; // 0, 15, 30, 45 (defaults to 0)
   notes?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface AppUndoSnapshot {
@@ -157,6 +159,7 @@ export interface Task {
   isHardDeadline: boolean;
   estimatedMinutes: number;
   createdAt: string;
+  updatedAt?: string;
   isSideTask?: boolean;
 }
 
@@ -182,6 +185,7 @@ export interface DayPlan {
   sections: DaySection[];
   routineInstances?: RoutineInstance[];
   dismissedRoutineTaskIds?: string[];
+  updatedAt?: string;
 }
 
 interface AppState {
@@ -227,6 +231,7 @@ interface AppState {
   deleteSavedFilter: (id: string) => void;
   deleteWeeklyRoutine: (id: string) => void;
   importData: (data: any) => void;
+  pruneEmptySlotsNow: () => { removedSlots: number; removedDays: number };
 
   addSegment: (segment: Omit<TimeSegment, 'id' | 'createdAt'>) => void;
   updateSegment: (id: string, updates: Partial<TimeSegment>) => void;
@@ -1091,19 +1096,38 @@ export const useAppStore = create<AppState>()(
         workDomains: DEFAULT_WORK_DOMAINS,
         domainWrappers: DEFAULT_DOMAIN_WRAPPERS,
       })),
-      importData: (data) => set(() => ({
-        categories: data.categories || [],
-        tasks: data.tasks || [],
-        dayPlans: data.dayPlans || {},
-        annualStartDate: data.annualStartDate || null,
-        annualProjects: data.annualProjects || [],
-        weeklyRoutines: data.weeklyRoutines || [],
-        savedFilters: data.savedFilters || [],
-        segments: data.segments || [],
-        selectedYear: data.selectedYear || 1405,
-        workDomains: data.workDomains || DEFAULT_WORK_DOMAINS,
-        domainWrappers: data.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
-      }))
+      importData: (data) => {
+        const { cleaned } = pruneEmptyDayPlanSlots(data.dayPlans || {});
+        const prevSuppress = suppressCloudSync;
+        suppressCloudSync = true;
+        try {
+          set(() => ({
+            categories: data.categories || [],
+            tasks: data.tasks || [],
+            dayPlans: cleaned,
+            annualStartDate: data.annualStartDate || null,
+            annualProjects: data.annualProjects || [],
+            weeklyRoutines: data.weeklyRoutines || [],
+            savedFilters: data.savedFilters || [],
+            segments: data.segments || [],
+            selectedYear: data.selectedYear || 1405,
+            workDomains: data.workDomains || DEFAULT_WORK_DOMAINS,
+            domainWrappers: data.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
+          }));
+        } finally {
+          suppressCloudSync = prevSuppress;
+        }
+      },
+      pruneEmptySlotsNow: () => {
+        const current = get().dayPlans || {};
+        const result = pruneEmptyDayPlanSlots(current);
+        if (result.removedSlots > 0 || result.removedDays > 0) {
+          runWithoutCloudSync(() => {
+            set({ dayPlans: result.cleaned });
+          });
+        }
+        return { removedSlots: result.removedSlots, removedDays: result.removedDays };
+      }
     }),
     {
       name: 'daily-planner-storage-v2',
@@ -1152,13 +1176,15 @@ export function runWithoutCloudSync(fn: () => void) {
 useAppStore.subscribe((state, prev) => {
   if (suppressCloudSync) return;
 
+  const nowIso = new Date().toISOString();
+
   // Tasks diff
   if (state.tasks !== prev.tasks) {
     const prevMap = new Map(prev.tasks.map((t) => [t.id, t]));
     const nextMap = new Map(state.tasks.map((t) => [t.id, t]));
     nextMap.forEach((task, id) => {
       if (prevMap.get(id) !== task) {
-        enqueueSync({ type: 'task_upsert', id, data: task });
+        enqueueSync({ type: 'task_upsert', id, data: { ...task, updatedAt: nowIso } });
       }
     });
     prevMap.forEach((_, id) => {
@@ -1173,7 +1199,7 @@ useAppStore.subscribe((state, prev) => {
     const nextDates = Object.keys(state.dayPlans || {});
     for (const date of nextDates) {
       if (state.dayPlans[date] !== prev.dayPlans[date]) {
-        enqueueSync({ type: 'day_upsert', date, data: state.dayPlans[date] });
+        enqueueSync({ type: 'day_upsert', date, data: { ...state.dayPlans[date], updatedAt: nowIso } });
       }
     }
   }
@@ -1184,7 +1210,7 @@ useAppStore.subscribe((state, prev) => {
     const nextMap = new Map((state.segments || []).map((s) => [s.id, s]));
     nextMap.forEach((seg, id) => {
       if (prevMap.get(id) !== seg) {
-        enqueueSync({ type: 'segment_upsert', id, data: seg });
+        enqueueSync({ type: 'segment_upsert', id, data: { ...seg, updatedAt: nowIso } });
       }
     });
     prevMap.forEach((_, id) => {

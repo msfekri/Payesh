@@ -537,35 +537,12 @@ export default function App() {
             <FinancePage />
           </div>
         ) : (
-          <>
-            <div 
-              className="flex-1 w-full h-full overflow-y-auto pb-[88px] md:pb-0" 
-              style={{ display: activeTab === 'planner' ? 'block' : 'none' }}
-            >
-              <PlannerPage />
-            </div>
-            
-            <div 
-              className="flex-1 w-full h-full overflow-y-auto pb-[88px] md:pb-0" 
-              style={{ display: activeTab === 'tasks' ? 'block' : 'none' }}
-            >
-              <TasksPage />
-            </div>
-            
-            <div 
-              className="flex-1 w-full h-full overflow-y-auto pb-[88px] md:pb-0" 
-              style={{ display: activeTab === 'reports' ? 'block' : 'none' }}
-            >
-              <ReportsPage />
-            </div>
-            
-            <div 
-              className="flex-1 w-full h-full overflow-y-auto pb-[88px] md:pb-0" 
-              style={{ display: activeTab === 'settings' ? 'block' : 'none' }}
-            >
-              <SettingsPage />
-            </div>
-          </>
+          <div className="flex-1 w-full h-full overflow-y-auto pb-[88px] md:pb-0">
+            {activeTab === 'planner' && <PlannerPage />}
+            {activeTab === 'tasks' && <TasksPage />}
+            {activeTab === 'reports' && <ReportsPage />}
+            {activeTab === 'settings' && <SettingsPage />}
+          </div>
         )}
       </main>
 

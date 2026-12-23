@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import * as jalaali from 'jalaali-js';
 import { safeAsyncStorage } from './lib/safeStorage';
 import { getSupabase } from './lib/supabase';
+import { enqueueFinanceOp, flushFinanceQueue, recordExpenseDeleted, getTombstones } from './lib/syncQueue';
 import { useAuthStore } from './authStore';
 
 export type PriorityGroup = 'essential' | 'normal' | 'extra';
@@ -137,6 +138,7 @@ interface FinanceState {
     categoryId?: string | null;
     categoryName?: string;
     note?: string;
+    occurredAt?: string;
     jalaliYear?: number;
     jalaliMonth?: number;
     jalaliDateStr?: string;
@@ -192,6 +194,7 @@ export const useFinanceStore = create<FinanceState>()(
 
         set({ isLoadingCloud: true });
         try {
+          await flushFinanceQueue();
           let { data: walletsData, error: wErr } = await sb
             .from('wallets')
             .select('*')
@@ -317,6 +320,13 @@ export const useFinanceStore = create<FinanceState>()(
             jalaliYear: Number(s.jalali_year || nowJ.jy),
           }));
 
+          const expTombstones = getTombstones().expenses || {};
+          const cloudExpenses = expenses.filter((e) => !expTombstones[e.id]);
+          const localUnsynced = get().expenses.filter(
+            (e) => e.id.startsWith('exp-') && !expTombstones[e.id]
+          );
+          const mergedExpenses = [...localUnsynced, ...cloudExpenses];
+
           const currentActive = get().activeWalletId;
           const activeWalletId = wallets.some((w) => w.id === currentActive) ? currentActive : wallets[0].id;
 
@@ -324,7 +334,7 @@ export const useFinanceStore = create<FinanceState>()(
             wallets,
             activeWalletId,
             categories,
-            expenses,
+            expenses: mergedExpenses,
             monthlyRates,
             budgetSegments,
           });
@@ -520,6 +530,32 @@ export const useFinanceStore = create<FinanceState>()(
         const walletId = input.walletId || state.activeWalletId;
         const now = getTehranJalaliNow();
 
+        let targetIso = now.iso;
+        let jy = input.jalaliYear || now.jy;
+        let jm = input.jalaliMonth || now.jm;
+        let jDateStr = input.jalaliDateStr || now.dateStr;
+        let jTimeStr = input.jalaliTimeStr || now.timeStr;
+
+        if (input.occurredAt) {
+          const dObj = new Date(input.occurredAt.length === 10 ? `${input.occurredAt}T12:00:00+03:30` : input.occurredAt);
+          if (!isNaN(dObj.getTime())) {
+            targetIso = dObj.toISOString();
+            const gParts = new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Tehran',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            }).formatToParts(dObj);
+            const gy = Number(gParts.find((p) => p.type === 'year')?.value || dObj.getFullYear());
+            const gm = Number(gParts.find((p) => p.type === 'month')?.value || dObj.getMonth() + 1);
+            const gd = Number(gParts.find((p) => p.type === 'day')?.value || dObj.getDate());
+            const j = jalaali.toJalaali(gy, gm, gd);
+            jy = input.jalaliYear || j.jy;
+            jm = input.jalaliMonth || j.jm;
+            jDateStr = input.jalaliDateStr || `${j.jy}/${String(j.jm).padStart(2, '0')}/${String(j.jd).padStart(2, '0')}`;
+          }
+        }
+
         const cat = input.categoryId ? state.categories.find((c) => c.id === input.categoryId) : null;
         const priorityGroup = input.priorityGroup || inferPriorityGroup(input.priority);
 
@@ -534,11 +570,11 @@ export const useFinanceStore = create<FinanceState>()(
           categoryName: input.categoryName || cat?.name || '',
           personUserId: profile?.id || 'local',
           personName: profile?.display_name || profile?.username || 'من',
-          occurredAt: now.iso,
-          jalaliYear: input.jalaliYear || now.jy,
-          jalaliMonth: input.jalaliMonth || now.jm,
-          jalaliDateStr: input.jalaliDateStr || now.dateStr,
-          jalaliTimeStr: input.jalaliTimeStr || now.timeStr,
+          occurredAt: targetIso,
+          jalaliYear: jy,
+          jalaliMonth: jm,
+          jalaliDateStr: jDateStr,
+          jalaliTimeStr: jTimeStr,
           note: (input.note || '').trim(),
         };
 
@@ -546,32 +582,36 @@ export const useFinanceStore = create<FinanceState>()(
         set((s) => ({ expenses: [item, ...s.expenses] }));
 
         const sb = getSupabase();
-        if (sb && profile && navigator.onLine && !walletId.startsWith('local-')) {
-          const { data, error } = await sb
-            .from('expenses')
-            .insert({
-              wallet_id: item.walletId,
-              title: item.title,
-              amount: item.amount,
-              priority: item.priority,
-              priority_group: item.priorityGroup,
-              category_id: item.categoryId && !item.categoryId.startsWith('local-') ? item.categoryId : null,
-              category_name: item.categoryName,
-              person_user_id: profile.id,
-              person_name: item.personName,
-              occurred_at: item.occurredAt,
-              jalali_year: item.jalaliYear,
-              jalali_month: item.jalaliMonth,
-              jalali_date_str: item.jalaliDateStr,
-              jalali_time_str: item.jalaliTimeStr,
-              note: item.note,
-            })
-            .select()
-            .single();
-          if (!error && data) {
-            set((s) => ({
-              expenses: s.expenses.map((e) => (e.id === item.id ? { ...e, id: data.id } : e)),
-            }));
+        if (profile && !walletId.startsWith('local-')) {
+          const payload = {
+            wallet_id: item.walletId,
+            title: item.title,
+            amount: item.amount,
+            priority: item.priority,
+            priority_group: item.priorityGroup,
+            category_id: item.categoryId && !item.categoryId.startsWith('local-') ? item.categoryId : null,
+            category_name: item.categoryName,
+            person_user_id: profile.id,
+            person_name: item.personName,
+            occurred_at: item.occurredAt,
+            jalali_year: item.jalaliYear,
+            jalali_month: item.jalaliMonth,
+            jalali_date_str: item.jalaliDateStr,
+            jalali_time_str: item.jalaliTimeStr,
+            note: item.note,
+          };
+
+          if (sb && navigator.onLine) {
+            const { data, error } = await sb.from('expenses').insert(payload).select().single();
+            if (!error && data) {
+              set((s) => ({
+                expenses: s.expenses.map((e) => (e.id === item.id ? { ...e, id: data.id } : e)),
+              }));
+            } else {
+              enqueueFinanceOp({ op: 'expense_upsert', localId: item.id, payload, ts: Date.now() });
+            }
+          } else {
+            enqueueFinanceOp({ op: 'expense_upsert', localId: item.id, payload, ts: Date.now() });
           }
         }
       },
@@ -602,8 +642,14 @@ export const useFinanceStore = create<FinanceState>()(
           expenses: state.expenses.filter((e) => e.id !== id),
         }));
         const sb = getSupabase();
-        if (sb && useAuthStore.getState().profile && navigator.onLine && !id.startsWith('exp-')) {
-          await sb.from('expenses').delete().eq('id', id);
+        if (useAuthStore.getState().profile && !id.startsWith('exp-')) {
+          recordExpenseDeleted(id);
+          if (sb && navigator.onLine) {
+            const { error } = await sb.from('expenses').delete().eq('id', id);
+            if (error) enqueueFinanceOp({ op: 'expense_delete', id, ts: Date.now() });
+          } else {
+            enqueueFinanceOp({ op: 'expense_delete', id, ts: Date.now() });
+          }
         }
       },
 
@@ -613,13 +659,18 @@ export const useFinanceStore = create<FinanceState>()(
           monthlyRates: { ...state.monthlyRates, [key]: rate },
         }));
         const sb = getSupabase();
-        if (sb && useAuthStore.getState().profile && navigator.onLine && !walletId.startsWith('local-')) {
-          await sb
-            .from('monthly_rates')
-            .upsert(
-              { wallet_id: walletId, jalali_year: jy, jalali_month: jm, dollar_rate: rate, updated_at: new Date().toISOString() },
-              { onConflict: 'wallet_id,jalali_year,jalali_month' }
-            );
+        if (useAuthStore.getState().profile && !walletId.startsWith('local-')) {
+          if (sb && navigator.onLine) {
+            const { error } = await sb
+              .from('monthly_rates')
+              .upsert(
+                { wallet_id: walletId, jalali_year: jy, jalali_month: jm, dollar_rate: rate, updated_at: new Date().toISOString() },
+                { onConflict: 'wallet_id,jalali_year,jalali_month' }
+              );
+            if (error) enqueueFinanceOp({ op: 'rate_upsert', walletId, jy, jm, rate, ts: Date.now() });
+          } else {
+            enqueueFinanceOp({ op: 'rate_upsert', walletId, jy, jm, rate, ts: Date.now() });
+          }
         }
       },
 
