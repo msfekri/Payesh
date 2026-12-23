@@ -1,15 +1,24 @@
 <!doctype html>
-<html lang="fa" dir="rtl" class="bg-slate-100 min-h-screen">
-  <head><script src="/catch_error.js"></script>
+<html lang="fa" dir="rtl" class="min-h-screen">
+  <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-        <meta name="theme-color" content="#4F46E5" />
-    <link rel="apple-touch-icon" href="/icon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="description" content="پایش — سامانه هوشمند مدیریت زمان، تسک‌ها، دستیار صوتی و مدیریت مالی مشترک" />
+    <meta property="og:title" content="پایش" />
+    <meta property="og:description" content="مدیریت زمان، تسک‌ها، دستیار صوتی و کیف پول مشترک" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="پایش" />
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon.svg" />
+    <script src="./catch_error.js"></script>
+    <script src="./config.js"></script>
     <title>پایش</title>
   </head>
-  <body class="m-0 min-h-screen font-sans text-gray-900">
+  <body class="m-0 min-h-screen font-sans bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased">
     <div id="root" class="min-h-screen"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

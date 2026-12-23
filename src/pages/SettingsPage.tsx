@@ -15,7 +15,10 @@ import {
   ArrowRight,
   CalendarDays,
   Plus,
-  Pencil
+  Pencil,
+  Cloud,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { CategoriesManagement } from '../components/CategoriesManagement';
@@ -23,12 +26,17 @@ import { AnnualProjectsTab } from '../components/AnnualProjectsTab';
 import { YearSelectionSetting } from '../components/YearSelectionSetting';
 import { WeeklyRoutineEditorModal } from '../components/WeeklyRoutineEditorModal';
 import { cn, toPersianDigits } from '../lib/utils';
+import { useAuthStore } from '../authStore';
 
 type SettingsSection = 'year' | 'categories' | 'annual' | 'backup' | 'routines' | 'reset' | null;
 
 export function SettingsPage() {
   const store = useAppStore();
   const { resetStore, importData, weeklyRoutines, deleteWeeklyRoutine } = store;
+  const authProfile = useAuthStore((s) => s.profile);
+  const theme = useAuthStore((s) => s.theme);
+  const toggleTheme = useAuthStore((s) => s.toggleTheme);
+  const openAuthModal = useAuthStore((s) => s.openAuthModal);
   
   const [activeSection, setActiveSection] = useState<SettingsSection>(null);
   const [selectedRoutineForEdit, setSelectedRoutineForEdit] = useState<WeeklyRoutine | null | 'new'>(null);
@@ -92,6 +100,10 @@ export function SettingsPage() {
         
         if (parsedData && (Array.isArray(parsedData.tasks) || Array.isArray(parsedData.categories) || Array.isArray(parsedData.workDomains))) {
           importData(parsedData);
+          const authState = useAuthStore.getState();
+          if (authState.profile && authState.isOnline) {
+            void authState.pushLocalBackupToCloud();
+          }
           setImportStatus('success');
           setTimeout(() => setImportStatus('idle'), 4000);
         } else {
@@ -192,40 +204,90 @@ export function SettingsPage() {
       <div className="p-3 sm:p-5 max-w-2xl mx-auto">
         {/* MAIN MENU: MINIMAL, COMPACT, BALANCED ROWS */}
         {!activeSection && (
-          <div className="bg-white border border-gray-200/90 rounded-lg divide-y divide-gray-100 shadow-2xs overflow-hidden">
-            {menuItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveSection(item.id)}
-                  className="w-full text-right px-3.5 py-2.5 flex items-center justify-between hover:bg-gray-50/80 transition-colors group cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className={cn("w-7 h-7 rounded-md flex items-center justify-center shrink-0", item.iconBg)}>
-                      <Icon className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="font-semibold text-xs text-gray-900 group-hover:text-black leading-snug">
-                        {item.title}
-                      </h3>
-                      <p className="text-[11px] text-gray-400 mt-0.5 leading-normal">
-                        {item.subtitle}
-                      </p>
-                    </div>
+          <div className="space-y-3">
+            <div className="bg-white border border-gray-200/90 rounded-lg divide-y divide-gray-100 shadow-2xs overflow-hidden">
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="w-full text-right px-3.5 py-2.5 flex items-center justify-between hover:bg-gray-50/80 transition-colors group cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0 bg-indigo-50 text-indigo-600">
+                    <Cloud className="w-3.5 h-3.5" />
                   </div>
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-xs text-gray-900 group-hover:text-black leading-snug">
+                      حساب کاربری و همگام‌سازی ابری
+                    </h3>
+                    <p className="text-[11px] text-gray-400 mt-0.5 leading-normal">
+                      {authProfile
+                        ? `وارد شده با @${authProfile.username}`
+                        : 'ورود با ایمیل برای ذخیره آنلاین و اشتراک‌گذاری'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronLeft className="w-3.5 h-3.5 text-gray-300 group-hover:text-gray-600 transition-colors" />
+              </button>
 
-                  <div className="flex items-center gap-2 shrink-0 mr-2">
-                    {item.badge && (
-                      <span className={cn("text-[10px] font-bold px-1.5 py-0.5 rounded leading-none", item.badgeColor)}>
-                        {item.badge}
-                      </span>
-                    )}
-                    <ChevronLeft className="w-3.5 h-3.5 text-gray-300 group-hover:text-gray-600 transition-colors" />
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="w-full text-right px-3.5 py-2.5 flex items-center justify-between hover:bg-gray-50/80 transition-colors group cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0 bg-amber-50 text-amber-600">
+                    {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                   </div>
-                </button>
-              );
-            })}
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-xs text-gray-900 group-hover:text-black leading-snug">
+                      ظاهر برنامه (تم روشن / تیره)
+                    </h3>
+                    <p className="text-[11px] text-gray-400 mt-0.5 leading-normal">
+                      {theme === 'dark' ? 'حالت تیره فعال است' : 'حالت روشن فعال است'}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-600">
+                  {theme === 'dark' ? 'تیره' : 'روشن'}
+                </span>
+              </button>
+            </div>
+
+            <div className="bg-white border border-gray-200/90 rounded-lg divide-y divide-gray-100 shadow-2xs overflow-hidden">
+              {menuItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setActiveSection(item.id)}
+                    className="w-full text-right px-3.5 py-2.5 flex items-center justify-between hover:bg-gray-50/80 transition-colors group cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={cn("w-7 h-7 rounded-md flex items-center justify-center shrink-0", item.iconBg)}>
+                        <Icon className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-semibold text-xs text-gray-900 group-hover:text-black leading-snug">
+                          {item.title}
+                        </h3>
+                        <p className="text-[11px] text-gray-400 mt-0.5 leading-normal">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 mr-2">
+                      {item.badge && (
+                        <span className={cn("text-[10px] font-bold px-1.5 py-0.5 rounded leading-none", item.badgeColor)}>
+                          {item.badge}
+                        </span>
+                      )}
+                      <ChevronLeft className="w-3.5 h-3.5 text-gray-300 group-hover:text-gray-600 transition-colors" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

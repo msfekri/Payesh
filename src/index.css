@@ -1,5 +1,6 @@
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap');
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: 'Vazirmatn', system-ui, -apple-system, sans-serif;
@@ -9,6 +10,67 @@
   font-family: 'Vazirmatn', system-ui, -apple-system, sans-serif;
   background-color: #f8fafc;
   color: #0f172a;
+}
+
+html.dark {
+  color-scheme: dark;
+  background-color: #0b1120;
+  color: #f1f5f9;
+}
+
+html.dark body {
+  background-color: #0b1120;
+  color: #f1f5f9;
+}
+
+/* Harmonized dark overrides for legacy hardcoded light utility surfaces */
+html.dark .bg-white {
+  background-color: #111827 !important;
+}
+html.dark .bg-\[\#FDFDFD\],
+html.dark .bg-\[\#FCFCFC\],
+html.dark .bg-\[\#FAFAFA\],
+html.dark .bg-\[\#F8F9FA\] {
+  background-color: #0f172a !important;
+}
+html.dark .bg-gray-50,
+html.dark .bg-gray-100,
+html.dark .bg-\[\#F0F0F0\] {
+  background-color: #1e293b !important;
+}
+html.dark .border-\[\#EEEEEE\],
+html.dark .border-\[\#E5E5E5\],
+html.dark .border-gray-100,
+html.dark .border-gray-200,
+html.dark .border-gray-200\/90,
+html.dark .border-gray-300 {
+  border-color: #334155 !important;
+}
+html.dark .divide-gray-100 > :not(:last-child) {
+  border-color: #1e293b !important;
+}
+html.dark .text-\[\#1A1A1A\],
+html.dark .text-gray-900,
+html.dark .text-gray-800 {
+  color: #f1f5f9 !important;
+}
+html.dark .text-gray-700,
+html.dark .text-gray-600 {
+  color: #cbd5e1 !important;
+}
+html.dark .text-gray-500,
+html.dark .text-gray-400,
+html.dark .text-\[\#717171\] {
+  color: #94a3b8 !important;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color: #f1f5f9;
+}
+html.dark .shadow-2xs,
+html.dark .shadow-sm {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 *, *::before, *::after, body, input, button, select, textarea {

@@ -1,12 +1,13 @@
 import { getAdjustedDayMins } from '../lib/effectiveTime';
 import React, { useState, useMemo } from 'react';
 import { useAppStore, Category, CategoryType, categoryTypeLabels, categorySortOrder, WorkDomain, DomainWrapper, DEFAULT_WORK_DOMAINS, DEFAULT_DOMAIN_WRAPPERS } from '../store';
-import { BarChart3, Clock, CheckCircle2, RotateCcw, Calendar as CalIcon, ChevronLeft, ChevronRight, ChevronDown, CheckSquare, Layers, Clock4, Maximize2, Minimize2, SplitSquareHorizontal, PieChart as PieChartIcon, ListFilter, Check, CalendarDays, ArrowRightLeft, TrendingUp, Target, Award, Sparkles } from 'lucide-react';
+import { BarChart3, Clock, CheckCircle2, RotateCcw, Calendar as CalIcon, ChevronLeft, ChevronRight, ChevronDown, CheckSquare, Layers, Clock4, Maximize2, Minimize2, SplitSquareHorizontal, PieChart as PieChartIcon, ListFilter, Check, CalendarDays, ArrowRightLeft, TrendingUp, Target, Award, Sparkles, Share2 } from 'lucide-react';
 import { DatePickerModal } from '../components/Modals';
 import { cn, formatJalaali, toPersianDigits } from '../lib/utils';
 import { format, subDays, addDays } from 'date-fns';
 import { generate52WeeksFromAnchor, getDefaultYearStartSaturday, addDaysToDateStr, toJalaliFromGregorianStr, JALALI_MONTH_NAMES } from '../lib/annualWeeks';
 import { MultiWeekSelectModal } from '../components/MultiWeekSelectModal';
+import { ShareWeeklyReportModal } from '../components/ShareWeeklyReportModal';
 import { getColorTheme, resolveColorHex, resolveTaskColor } from '../lib/colors';
 import { resolveSegmentVisuals, formatSegmentRange, getSegmentDurationMinutes, isSegmentInHour } from '../lib/segments';
 import { getSlotDisplayPlannedMinutes } from './PlannerPage';
@@ -62,6 +63,7 @@ export function ReportsPage() {
 
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
   const [isMultiWeekModalOpen, setIsMultiWeekModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [roundTo15, setRoundTo15] = useState(false);
   const [isSplitAverageMode, setIsSplitAverageMode] = useState(false);
   const [dataSource, setDataSource] = useState<'executed' | 'planned'>('executed');
@@ -1149,6 +1151,22 @@ export function ReportsPage() {
     return Object.values(globalTaskMins).filter(m => m > 0).length;
   }, [globalTaskMins]);
 
+  const shareWrappersBreakdown = useMemo(() => {
+    const byWrap: Record<string, { name: string; color: string; mins: number }> = {};
+    Object.entries(globalExecutedTaskMins).forEach(([taskId, mins]) => {
+      if (mins <= 0) return;
+      const t = tasks.find(x => x.id === taskId);
+      const cat = t?.categoryId ? categories.find(c => c.id === t.categoryId) : null;
+      const wrap = cat ? domainWrappers.find(w => (w.domainIds || []).includes(cat.type)) : null;
+      const key = wrap?.id || 'other';
+      const name = wrap?.name || (cat ? cat.name : 'سایر');
+      const color = wrap ? getColorTheme(wrap.color).hex : (cat?.color || '#64748b');
+      if (!byWrap[key]) byWrap[key] = { name, color, mins: 0 };
+      byWrap[key].mins += Math.round(mins);
+    });
+    return Object.values(byWrap).sort((a, b) => b.mins - a.mins).slice(0, 6);
+  }, [globalExecutedTaskMins, tasks, categories, domainWrappers]);
+
   return (
     <div className="pb-24">
       {/* Header */}
@@ -1307,6 +1325,15 @@ export function ReportsPage() {
                 <span className="hidden sm:inline">تفکیک</span>
               </button>
             )}
+
+            <button
+              onClick={() => setIsShareModalOpen(true)}
+              className="text-[9px] font-bold px-2 py-1 rounded-md border bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 transition-colors flex items-center gap-1"
+              title="اشتراک‌گذاری گزارش هفتگی با یوزرنیم"
+            >
+              <Share2 className="w-3 h-3" />
+              <span className="hidden sm:inline">اشتراک</span>
+            </button>
 
             <button
               onClick={toggleAllNodes}
@@ -1631,6 +1658,27 @@ export function ReportsPage() {
         availableWeeks={yearWeeks52}
         selectedWeekNumbers={selectedWeekNumbers}
         onChangeSelectedWeeks={(weekNumbers) => setSelectedWeekNumbers(weekNumbers)}
+      />
+
+      <ShareWeeklyReportModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        weekLabel={
+          activeSelectedWeeks.length === 1
+            ? `هفته ${toPersianDigits(activeSelectedWeeks[0].weekNumber)}: ${activeSelectedWeeks[0].title || ''}`
+            : `${toPersianDigits(activeSelectedWeeks.length)} هفته انتخابی (${toPersianDigits(currentYear)})`
+        }
+        weekNumber={activeSelectedWeeks[0]?.weekNumber || 1}
+        jalaliYear={currentYear}
+        startDate={targetDates[0] || todayStr}
+        endDate={targetDates[targetDates.length - 1] || todayStr}
+        summary={{
+          totalExecutedMins: Math.round(globalExecutedTotalMins),
+          totalPlannedMins: Math.round(globalPlannedTotalMins),
+          realizationRate,
+          activeTasksCount,
+          wrappersBreakdown: shareWrappersBreakdown,
+        }}
       />
     </div>
   );

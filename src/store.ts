@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { format } from 'date-fns';
+import { safeAsyncStorage } from './lib/safeStorage';
+import { enqueueSync } from './lib/syncQueue';
 
-// Clean up any bloated historical undo snapshots from previous versions immediately
+// One-time cleanup of bloated historical undo snapshots from previous localStorage versions
 try {
   const raw = localStorage.getItem('daily-planner-storage-v2');
   if (raw && raw.includes('"undoHistory"')) {
@@ -12,42 +14,9 @@ try {
       localStorage.setItem('daily-planner-storage-v2', JSON.stringify(data));
     }
   }
-} catch (e) {
-  console.warn('Initial storage cleanup note:', e);
+} catch {
+  // ignore cleanup errors on restricted storage environments
 }
-
-const safeLocalStorage = {
-  getItem: (key: string): string | null => {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (key: string, value: string): void => {
-    try {
-      localStorage.setItem(key, value);
-    } catch (err) {
-      console.warn('localStorage setItem failed, trying lean fallback:', err);
-      try {
-        const parsed = JSON.parse(value);
-        if (parsed?.state) {
-          delete parsed.state.undoHistory;
-          delete parsed.state.globalNavToTasks;
-          delete parsed.state.globalNavToPlanner;
-        }
-        localStorage.setItem(key, JSON.stringify(parsed));
-      } catch (innerErr) {
-        console.error('CRITICAL: localStorage quota exceeded, skipping write to prevent crash', innerErr);
-      }
-    }
-  },
-  removeItem: (key: string): void => {
-    try {
-      localStorage.removeItem(key);
-    } catch {}
-  },
-};
 
 export type EffortType = 'focused' | 'light' | 'short' | 'none';
 export type TaskStatus = 'todo' | 'completed' | 'expired' | 'pending';
@@ -368,22 +337,24 @@ export const generateEmptySections = (): DaySection[] => {
 };
 
 
+// Lightweight immutable reference snapshot — eliminates heavy JSON deep-cloning
+// on every mobile tap while keeping full undo accuracy across Zustand immutable updates.
 const takeSnapshot = (state: any): AppUndoSnapshot => ({
-  categories: JSON.parse(JSON.stringify(state.categories || [])),
-  tasks: JSON.parse(JSON.stringify(state.tasks || [])),
-  dayPlans: JSON.parse(JSON.stringify(state.dayPlans || {})),
-  weeklyRoutines: JSON.parse(JSON.stringify(state.weeklyRoutines || [])),
-  segments: JSON.parse(JSON.stringify(state.segments || [])),
-  savedFilters: JSON.parse(JSON.stringify(state.savedFilters || [])),
-  annualProjects: JSON.parse(JSON.stringify(state.annualProjects || [])),
-  workDomains: JSON.parse(JSON.stringify(state.workDomains || DEFAULT_WORK_DOMAINS)),
-  domainWrappers: JSON.parse(JSON.stringify(state.domainWrappers || DEFAULT_DOMAIN_WRAPPERS)),
+  categories: state.categories || [],
+  tasks: state.tasks || [],
+  dayPlans: state.dayPlans || {},
+  weeklyRoutines: state.weeklyRoutines || [],
+  segments: state.segments || [],
+  savedFilters: state.savedFilters || [],
+  annualProjects: state.annualProjects || [],
+  workDomains: state.workDomains || DEFAULT_WORK_DOMAINS,
+  domainWrappers: state.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
 });
 
 const pushHistory = (state: any): AppUndoSnapshot[] => {
   const current = takeSnapshot(state);
   const prev = state.undoHistory || [];
-  return [...prev, current].slice(-25);
+  return [...prev, current].slice(-15);
 };
 
 export const useAppStore = create<AppState>()(
@@ -1136,12 +1107,120 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'daily-planner-storage-v2',
-      storage: createJSONStorage(() => safeLocalStorage),
+      storage: createJSONStorage(() => safeAsyncStorage),
       partialize: (state) => {
-        // Exclude in-memory session undo history and transient navigation states from localStorage to prevent QuotaExceededError
-        const { undoHistory, globalNavToTasks, globalNavToPlanner, ...rest } = state;
+        // Exclude in-memory undo history and transient UI navigation state so switching tabs/days never writes to disk
+        const {
+          undoHistory,
+          globalNavToTasks,
+          globalNavToPlanner,
+          plannerDate,
+          plannerSection,
+          tasksActiveTab,
+          reportsMode,
+          reportsViewMode,
+          reportsDate,
+          ...rest
+        } = state;
+        void undoHistory;
+        void globalNavToTasks;
+        void globalNavToPlanner;
+        void plannerDate;
+        void plannerSection;
+        void tasksActiveTab;
+        void reportsMode;
+        void reportsViewMode;
+        void reportsDate;
         return rest as any;
       },
     }
   )
 );
+
+// Flag to suppress echoing cloud-pulled data right back to Supabase
+let suppressCloudSync = false;
+export function runWithoutCloudSync(fn: () => void) {
+  suppressCloudSync = true;
+  try {
+    fn();
+  } finally {
+    suppressCloudSync = false;
+  }
+}
+
+// Incremental record-level sync subscriber: only queues the exact modified rows
+useAppStore.subscribe((state, prev) => {
+  if (suppressCloudSync) return;
+
+  // Tasks diff
+  if (state.tasks !== prev.tasks) {
+    const prevMap = new Map(prev.tasks.map((t) => [t.id, t]));
+    const nextMap = new Map(state.tasks.map((t) => [t.id, t]));
+    nextMap.forEach((task, id) => {
+      if (prevMap.get(id) !== task) {
+        enqueueSync({ type: 'task_upsert', id, data: task });
+      }
+    });
+    prevMap.forEach((_, id) => {
+      if (!nextMap.has(id)) {
+        enqueueSync({ type: 'task_delete', id });
+      }
+    });
+  }
+
+  // Day plans diff (only changed dates)
+  if (state.dayPlans !== prev.dayPlans) {
+    const nextDates = Object.keys(state.dayPlans || {});
+    for (const date of nextDates) {
+      if (state.dayPlans[date] !== prev.dayPlans[date]) {
+        enqueueSync({ type: 'day_upsert', date, data: state.dayPlans[date] });
+      }
+    }
+  }
+
+  // Segments diff
+  if (state.segments !== prev.segments) {
+    const prevMap = new Map((prev.segments || []).map((s) => [s.id, s]));
+    const nextMap = new Map((state.segments || []).map((s) => [s.id, s]));
+    nextMap.forEach((seg, id) => {
+      if (prevMap.get(id) !== seg) {
+        enqueueSync({ type: 'segment_upsert', id, data: seg });
+      }
+    });
+    prevMap.forEach((_, id) => {
+      if (!nextMap.has(id)) {
+        enqueueSync({ type: 'segment_delete', id });
+      }
+    });
+  }
+
+  // Settings / metadata diff
+  if (
+    state.categories !== prev.categories ||
+    state.workDomains !== prev.workDomains ||
+    state.domainWrappers !== prev.domainWrappers ||
+    state.weeklyRoutines !== prev.weeklyRoutines ||
+    state.savedFilters !== prev.savedFilters ||
+    state.annualProjects !== prev.annualProjects ||
+    state.annualStartDate !== prev.annualStartDate ||
+    state.selectedYear !== prev.selectedYear ||
+    state.isEffectiveTimeMode !== prev.isEffectiveTimeMode ||
+    state.plannerColorMode !== prev.plannerColorMode
+  ) {
+    enqueueSync({
+      type: 'settings_upsert',
+      data: {
+        categories: state.categories,
+        work_domains: state.workDomains,
+        domain_wrappers: state.domainWrappers,
+        weekly_routines: state.weeklyRoutines,
+        saved_filters: state.savedFilters,
+        annual_projects: state.annualProjects,
+        annual_start_date: state.annualStartDate,
+        selected_year: state.selectedYear,
+        is_effective_time_mode: state.isEffectiveTimeMode,
+        planner_color_mode: state.plannerColorMode,
+      },
+    });
+  }
+});
