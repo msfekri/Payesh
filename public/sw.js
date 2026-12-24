@@ -2,7 +2,7 @@
 // Uses fetch(new Request(req, { cache: 'no-cache' })) with offline cache fallback
 // so GitHub Pages' 10-minute CDN cache never blocks users from seeing updates.
 
-const CACHE_NAME = 'payesh-shell-v6';
+const CACHE_NAME = 'payesh-shell-v7';
 const SHELL_FILES = [
   './',
   './index.html',

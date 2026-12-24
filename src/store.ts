@@ -2,8 +2,6 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { format } from 'date-fns';
 import { safeAsyncStorage } from './lib/safeStorage';
-import { enqueueSync } from './lib/syncQueue';
-import { diffDayPlanSlots } from './lib/slotMerge';
 import { pruneEmptyDayPlanSlots } from './lib/pruneUtils';
 
 // One-time cleanup of bloated historical undo snapshots from previous localStorage versions
@@ -1114,25 +1112,19 @@ export const useAppStore = create<AppState>()(
       })),
       importData: (data) => {
         const { cleaned } = pruneEmptyDayPlanSlots(data.dayPlans || {});
-        const prevSuppress = suppressCloudSync;
-        suppressCloudSync = true;
-        try {
-          set(() => ({
-            categories: data.categories || [],
-            tasks: data.tasks || [],
-            dayPlans: cleaned,
-            annualStartDate: data.annualStartDate || null,
-            annualProjects: data.annualProjects || [],
-            weeklyRoutines: data.weeklyRoutines || [],
-            savedFilters: data.savedFilters || [],
-            segments: data.segments || [],
-            selectedYear: data.selectedYear || 1405,
-            workDomains: data.workDomains || DEFAULT_WORK_DOMAINS,
-            domainWrappers: data.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
-          }));
-        } finally {
-          suppressCloudSync = prevSuppress;
-        }
+        set(() => ({
+          categories: data.categories || [],
+          tasks: data.tasks || [],
+          dayPlans: cleaned,
+          annualStartDate: data.annualStartDate || null,
+          annualProjects: data.annualProjects || [],
+          weeklyRoutines: data.weeklyRoutines || [],
+          savedFilters: data.savedFilters || [],
+          segments: data.segments || [],
+          selectedYear: data.selectedYear || 1405,
+          workDomains: data.workDomains || DEFAULT_WORK_DOMAINS,
+          domainWrappers: data.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
+        }));
       },
       pruneEmptySlotsNow: () => {
         const current = get().dayPlans || {};
@@ -1193,142 +1185,8 @@ export function waitForStoreHydration(): Promise<void> {
   });
 }
 
-// Flag to suppress echoing cloud-pulled data right back to Supabase
-let suppressCloudSync = false;
+// Payesh is 100% local-first (persisted via IndexedDB).
+// Cloud backup/restore happens ONLY manually via full versioned snapshots (src/lib/snapshotSync.ts).
 export function runWithoutCloudSync(fn: () => void) {
-  suppressCloudSync = true;
-  try {
-    fn();
-  } finally {
-    suppressCloudSync = false;
-  }
+  fn();
 }
-
-// Incremental record-level sync subscriber: only queues the exact modified rows
-useAppStore.subscribe((state, prev) => {
-  if (suppressCloudSync) return;
-
-  const nowIso = new Date().toISOString();
-
-  // Track any record whose local updatedAt wasn't bumped by its action (e.g. routines, undo, drag/drop)
-  const taskStampUpdates = new Map<string, string>();
-  const dayStampUpdates = new Map<string, string>();
-  const segStampUpdates = new Map<string, string>();
-
-  // Tasks diff
-  if (state.tasks !== prev.tasks) {
-    const prevMap = new Map(prev.tasks.map((t) => [t.id, t]));
-    const nextMap = new Map(state.tasks.map((t) => [t.id, t]));
-    nextMap.forEach((task, id) => {
-      const prevTask = prevMap.get(id);
-      if (prevTask !== task) {
-        const stamped = !task.updatedAt || task.updatedAt === prevTask?.updatedAt ? nowIso : task.updatedAt;
-        if (stamped !== task.updatedAt) taskStampUpdates.set(id, stamped);
-        enqueueSync({ type: 'task_upsert', id, data: { ...task, updatedAt: stamped } });
-      }
-    });
-    prevMap.forEach((_, id) => {
-      if (!nextMap.has(id)) {
-        enqueueSync({ type: 'task_delete', id });
-      }
-    });
-  }
-
-  // Day plans diff (only changed dates + exact slot-level deltas!)
-  if (state.dayPlans !== prev.dayPlans) {
-    const nextDates = Object.keys(state.dayPlans || {});
-    for (const date of nextDates) {
-      const nextPlan = state.dayPlans[date];
-      const prevPlan = prev.dayPlans?.[date];
-      if (nextPlan !== prevPlan) {
-        const stamped = !nextPlan.updatedAt || nextPlan.updatedAt === prevPlan?.updatedAt ? nowIso : nextPlan.updatedAt;
-        if (stamped !== nextPlan.updatedAt) dayStampUpdates.set(date, stamped);
-        const slotDeltas = diffDayPlanSlots(date, prevPlan, nextPlan, stamped);
-        enqueueSync({
-          type: 'day_upsert',
-          date,
-          data: { ...nextPlan, updatedAt: stamped },
-          slotDeltas,
-        });
-      }
-    }
-  }
-
-  // Segments diff
-  if (state.segments !== prev.segments) {
-    const prevMap = new Map((prev.segments || []).map((s) => [s.id, s]));
-    const nextMap = new Map((state.segments || []).map((s) => [s.id, s]));
-    nextMap.forEach((seg, id) => {
-      const prevSeg = prevMap.get(id);
-      if (prevSeg !== seg) {
-        const stamped = !seg.updatedAt || seg.updatedAt === prevSeg?.updatedAt ? nowIso : seg.updatedAt;
-        if (stamped !== seg.updatedAt) segStampUpdates.set(id, stamped);
-        enqueueSync({ type: 'segment_upsert', id, data: { ...seg, updatedAt: stamped } });
-      }
-    });
-    prevMap.forEach((_, id) => {
-      if (!nextMap.has(id)) {
-        enqueueSync({ type: 'segment_delete', id });
-      }
-    });
-  }
-
-  // Persist stamped updatedAt into local state so mergeSnapshots NEVER sees stale local timestamps
-  if (taskStampUpdates.size > 0 || dayStampUpdates.size > 0 || segStampUpdates.size > 0) {
-    runWithoutCloudSync(() => {
-      useAppStore.setState((cur) => {
-        const patch: Partial<AppState> = {};
-        if (taskStampUpdates.size > 0) {
-          patch.tasks = cur.tasks.map((t) => {
-            const ts = taskStampUpdates.get(t.id);
-            return ts ? { ...t, updatedAt: ts } : t;
-          });
-        }
-        if (dayStampUpdates.size > 0) {
-          const nextDays = { ...cur.dayPlans };
-          dayStampUpdates.forEach((ts, date) => {
-            if (nextDays[date]) nextDays[date] = { ...nextDays[date], updatedAt: ts };
-          });
-          patch.dayPlans = nextDays;
-        }
-        if (segStampUpdates.size > 0) {
-          patch.segments = (cur.segments || []).map((s) => {
-            const ts = segStampUpdates.get(s.id);
-            return ts ? { ...s, updatedAt: ts } : s;
-          });
-        }
-        return patch;
-      });
-    });
-  }
-
-  // Settings / metadata diff
-  if (
-    state.categories !== prev.categories ||
-    state.workDomains !== prev.workDomains ||
-    state.domainWrappers !== prev.domainWrappers ||
-    state.weeklyRoutines !== prev.weeklyRoutines ||
-    state.savedFilters !== prev.savedFilters ||
-    state.annualProjects !== prev.annualProjects ||
-    state.annualStartDate !== prev.annualStartDate ||
-    state.selectedYear !== prev.selectedYear ||
-    state.isEffectiveTimeMode !== prev.isEffectiveTimeMode ||
-    state.plannerColorMode !== prev.plannerColorMode
-  ) {
-    enqueueSync({
-      type: 'settings_upsert',
-      data: {
-        categories: state.categories,
-        work_domains: state.workDomains,
-        domain_wrappers: state.domainWrappers,
-        weekly_routines: state.weeklyRoutines,
-        saved_filters: state.savedFilters,
-        annual_projects: state.annualProjects,
-        annual_start_date: state.annualStartDate,
-        selected_year: state.selectedYear,
-        is_effective_time_mode: state.isEffectiveTimeMode,
-        planner_color_mode: state.plannerColorMode,
-      },
-    });
-  }
-});

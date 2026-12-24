@@ -1,8 +1,31 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, User, LogIn, UserPlus, WifiOff, Cloud, LogOut, RefreshCw, CheckCircle2, Upload, Download } from 'lucide-react';
+import {
+  X,
+  Mail,
+  Lock,
+  User,
+  LogIn,
+  UserPlus,
+  WifiOff,
+  Cloud,
+  LogOut,
+  RefreshCw,
+  CheckCircle2,
+  Upload,
+  Download,
+  Trash2,
+  Clock,
+  Smartphone,
+  Archive,
+} from 'lucide-react';
 import { useAuthStore } from '../authStore';
 import { useFinanceStore } from '../financeStore';
 import { isSupabaseConfigured } from '../lib/config';
+import {
+  formatJalaliDateTime,
+  formatBytesCompact,
+  LEGACY_SNAPSHOT_ID,
+} from '../lib/snapshotSync';
 import { cn, toPersianDigits } from '../lib/utils';
 
 export function AuthGateModal() {
@@ -10,18 +33,25 @@ export function AuthGateModal() {
     status,
     profile,
     isOnline,
-    isSyncing,
     pendingSyncCount,
-    realtimeStatus,
     authModalOpen,
     error,
+    snapshots,
+    hasLegacySnapshot,
+    isLoadingSnapshots,
+    isSavingSnapshot,
+    isRestoringSnapshot,
+    lastSavedSnapshotAt,
+    lastRestoredSnapshotAt,
     closeAuthModal,
     signIn,
     signUp,
     signOut,
-    syncNow,
-    forcePushLocalToCloud,
-    forcePullCloudToLocal,
+    fetchSnapshots,
+    saveSnapshotToCloud,
+    restoreSnapshotFromCloud,
+    downloadSnapshotJson,
+    removeSnapshotFromCloud,
     updateDisplayName,
   } = useAuthStore();
 
@@ -33,9 +63,12 @@ export function AuthGateModal() {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [editName, setEditName] = useState('');
+  const [snapshotNote, setSnapshotNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [confirmOverride, setConfirmOverride] = useState<'push' | 'pull' | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showProfileEdit, setShowProfileEdit] = useState(false);
 
   if (!authModalOpen) return null;
 
@@ -62,45 +95,61 @@ export function AuthGateModal() {
     }
   };
 
-  const handleManualSync = async () => {
+  const handleSaveSnapshot = async () => {
     setFeedback(null);
-    setConfirmOverride(null);
-    const res = await syncNow();
-    await loadFinance();
+    setConfirmRestoreId(null);
+    setConfirmDeleteId(null);
+    const res = await saveSnapshotToCloud(snapshotNote);
+    if (res.ok) {
+      setSnapshotNote('');
+    }
     setFeedback({ ok: res.ok, text: res.message });
   };
 
-  const handleForcePush = async () => {
+  const handleRestoreSnapshot = async (snapshotId: string) => {
     setFeedback(null);
-    setConfirmOverride(null);
-    const res = await forcePushLocalToCloud();
+    setConfirmRestoreId(null);
+    const res = await restoreSnapshotFromCloud(snapshotId);
     setFeedback({ ok: res.ok, text: res.message });
   };
 
-  const handleForcePull = async () => {
+  const handleDeleteSnapshot = async (snapshotId: string) => {
     setFeedback(null);
-    setConfirmOverride(null);
-    const res = await forcePullCloudToLocal();
-    await loadFinance();
+    setConfirmDeleteId(null);
+    const res = await removeSnapshotFromCloud(snapshotId);
     setFeedback({ ok: res.ok, text: res.message });
+  };
+
+  const handleDownloadSnapshot = async (snapshotId: string) => {
+    setFeedback(null);
+    const res = await downloadSnapshotJson(snapshotId);
+    setFeedback({ ok: res.ok, text: res.message });
+  };
+
+  const handleRefreshList = async () => {
+    setFeedback(null);
+    const res = await fetchSnapshots();
+    if (!res.ok) {
+      setFeedback({ ok: false, text: res.error || 'خطا در دریافت لیست نسخه‌ها.' });
+    }
   };
 
   return (
     <div
-      className="fixed inset-0 z-[260] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[260] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       onClick={closeAuthModal}
       dir="rtl"
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">
-              {profile ? 'حساب کاربری و همگام‌سازی' : 'ورود به حساب ابری پایش'}
+              {profile ? 'نسخه‌های ابری پایش و حساب کاربری' : 'ورود به حساب ابری پایش'}
             </h2>
           </div>
           <button
@@ -112,85 +161,140 @@ export function AuthGateModal() {
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {!configured ? (
             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-2 leading-relaxed">
               <p className="font-bold">اتصال Supabase هنوز تنظیم نشده است.</p>
               <p>
-                اپ الان به‌صورت کامل در حالت آفلاین روی همین دستگاه کار می‌کند. برای فعال‌سازی لاگین، همگام‌سازی بین دستگاه‌ها و کیف پول مشترک، فقط مقادیر <span className="font-mono font-bold">SUPABASE_URL</span> و <span className="font-mono font-bold">SUPABASE_ANON_KEY</span> را در فایل <span className="font-mono font-bold">public/config.js</span> قرار دهید.
+                اپ الان به‌صورت کامل در حالت آفلاین روی همین دستگاه کار می‌کند. برای فعال‌سازی حساب ابری، مقادیر{' '}
+                <span className="font-mono font-bold">SUPABASE_URL</span> و{' '}
+                <span className="font-mono font-bold">SUPABASE_ANON_KEY</span> را در فایل{' '}
+                <span className="font-mono font-bold">public/config.js</span> قرار دهید.
               </p>
             </div>
           ) : profile ? (
-            /* Logged-in profile card */
             <div className="space-y-4">
-              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-indigo-600 text-white font-black flex items-center justify-center shrink-0">
+              {/* Compact Profile Header */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-indigo-600 text-white font-black flex items-center justify-center shrink-0 text-sm">
                     {(profile.display_name || profile.username || 'پ').slice(0, 1)}
                   </div>
                   <div className="min-w-0">
-                    <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                      {profile.display_name}
+                    <div className="font-bold text-xs text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                      <span>{profile.display_name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowProfileEdit((v) => !v)}
+                        className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        تغییر نام
+                      </button>
                     </div>
-                    <div className="text-[11px] text-slate-500 font-mono truncate" dir="ltr">
+                    <div className="text-[10px] text-slate-500 font-mono truncate" dir="ltr">
                       @{profile.username}
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate" dir="ltr">
-                      {profile.email}
                     </div>
                   </div>
                 </div>
-                <div className="shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   {status === 'offline_authenticated' || !isOnline ? (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 text-amber-800 text-[10px] font-bold">
                       <WifiOff className="w-3 h-3" /> آفلاین
-                    </span>
-                  ) : realtimeStatus === 'connected' ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                      <CheckCircle2 className="w-3 h-3" /> متصل (لحظه‌ای)
-                    </span>
-                  ) : realtimeStatus === 'connecting' ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-100 text-blue-800 text-[10px] font-bold">
-                      <RefreshCw className="w-3 h-3 animate-spin" /> در حال اتصال
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                       <CheckCircle2 className="w-3 h-3" /> متصل
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await signOut();
+                      closeAuthModal();
+                    }}
+                    className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition-colors"
+                    title="خروج از حساب"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
-              {pendingSyncCount > 0 && (
-                <div className="text-[11px] bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2">
-                  {toPersianDigits(pendingSyncCount)} تغییر آفلاین در صف ارسال به سرور است.
+              {showProfileEdit && (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder={`نام نمایشی جدید (${profile.display_name})`}
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!editName.trim()) return;
+                      const res = await updateDisplayName(editName);
+                      if (res.ok) {
+                        setEditName('');
+                        setShowProfileEdit(false);
+                        setFeedback({ ok: true, text: 'نام نمایشی ذخیره شد.' });
+                      } else {
+                        setFeedback({ ok: false, text: res.error || 'خطا در ذخیره' });
+                      }
+                    }}
+                    className="px-3 py-2 bg-slate-900 dark:bg-indigo-600 text-white rounded-xl text-xs font-bold hover:opacity-90 shrink-0"
+                  >
+                    ذخیره
+                  </button>
                 </div>
               )}
 
-              {/* Display name update */}
-              <div className="flex gap-2">
+              {/* Clear explanation of separation */}
+              <div className="text-[11px] leading-relaxed bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 border border-indigo-100 dark:border-indigo-900/50 rounded-xl px-3 py-2.5">
+                بخش <strong>پایش</strong> کاملاً محلی و سریع روی دستگاه ذخیره می‌شود و فقط با دکمه زیر یک فایل کامل در ابر ذخیره یا بازیابی می‌شود. بخش <strong>کیف پول مشترک (خرج‌ها)</strong> جداست و مثل قبل هر رکوردش خودکار سینک می‌شود.
+              </div>
+
+              {pendingSyncCount > 0 && (
+                <div className="text-[11px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+                  {toPersianDigits(pendingSyncCount)} عملیات کیف پول (خرج‌ها) در صف ارسال به سرور است.
+                </div>
+              )}
+
+              {/* Save new full snapshot box */}
+              <div className="bg-white dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    ذخیره نسخه جدید در ابر
+                  </span>
+                  {lastSavedSnapshotAt && (
+                    <span className="text-[10px] text-slate-500 font-mono" dir="ltr">
+                      آخرین ذخیره: {toPersianDigits(formatJalaliDateTime(lastSavedSnapshotAt).slice(5, 19))}
+                    </span>
+                  )}
+                </div>
                 <input
                   type="text"
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  placeholder={`نام نمایشی جدید (${profile.display_name})`}
-                  className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 dark:text-white"
+                  value={snapshotNote}
+                  onChange={(e) => setSnapshotNote(e.target.value)}
+                  placeholder="یادداشت کوتاه اختیاری (مثلاً: آخر شب، بعد از برنامه‌ریزی)"
+                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 dark:text-white"
                 />
                 <button
                   type="button"
-                  onClick={async () => {
-                    if (!editName.trim()) return;
-                    const res = await updateDisplayName(editName);
-                    if (res.ok) {
-                      setEditName('');
-                      setFeedback({ ok: true, text: 'نام نمایشی ذخیره شد.' });
-                    } else {
-                      setFeedback({ ok: false, text: res.error || 'خطا در ذخیره' });
-                    }
-                  }}
-                  className="px-3 py-2 bg-slate-900 dark:bg-indigo-600 text-white rounded-xl text-xs font-bold hover:opacity-90 shrink-0"
+                  onClick={handleSaveSnapshot}
+                  disabled={isSavingSnapshot || isRestoringSnapshot || !isOnline}
+                  className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer"
                 >
-                  ذخیره
+                  {isSavingSnapshot ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Upload className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isSavingSnapshot
+                      ? 'در حال ذخیره کامل دیتابیس...'
+                      : 'ذخیره کل دیتابیس پایش (نسخه جدید)'}
+                  </span>
                 </button>
               </div>
 
@@ -207,80 +311,238 @@ export function AuthGateModal() {
                 </div>
               )}
 
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleManualSync}
-                  disabled={isSyncing}
-                  className="flex-1 flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2.5 rounded-xl text-xs font-bold transition-colors"
-                >
-                  <RefreshCw className={cn('w-3.5 h-3.5', isSyncing && 'animate-spin')} />
-                  <span>{isSyncing ? 'در حال همگام‌سازی...' : 'همگام‌سازی دوطرفه'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await signOut();
-                    closeAuthModal();
-                  }}
-                  className="flex items-center justify-center gap-1.5 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>خروج</span>
-                </button>
-              </div>
+              {/* Snapshots history list */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                    <Clock className="w-3.5 h-3.5 text-slate-500" />
+                    <span>نسخه‌های ذخیره‌شده در ابر</span>
+                    {snapshots.length > 0 && (
+                      <span className="text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded">
+                        {toPersianDigits(snapshots.length)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshList}
+                    disabled={isLoadingSnapshots || !isOnline}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 px-2 py-1 rounded-lg disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn('w-3 h-3', isLoadingSnapshots && 'animate-spin')} />
+                    <span>به‌روزرسانی لیست</span>
+                  </button>
+                </div>
 
-              {/* Explicit conflict override controls */}
-              <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
-                <div className="text-[10px] font-bold text-slate-500">حل دستی اختلاف بین دستگاه‌ها:</div>
-                {confirmOverride ? (
-                  <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-2.5 space-y-2 text-[11px]">
-                    <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
-                      {confirmOverride === 'push'
-                        ? 'مطمئنید؟ داده‌های فعلی همین دستگاه (همراه با حذف‌ها و برنامه اجرا) به‌عنوان آخرین نسخه روی سرور ثبت می‌شوند.'
-                        : 'مطمئنید؟ تغییرات ارسال‌نشده این دستگاه پاک و آخرین نسخه سرور جایگزین می‌شود.'}
-                    </p>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={isSyncing}
-                        onClick={confirmOverride === 'push' ? handleForcePush : handleForcePull}
-                        className={cn(
-                          'flex-1 py-1.5 rounded-lg text-white font-bold',
-                          confirmOverride === 'push' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-rose-600 hover:bg-rose-700'
-                        )}
-                      >
-                        تایید و اجرا
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmOverride(null)}
-                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                      >
-                        انصراف
-                      </button>
-                    </div>
+                {lastRestoredSnapshotAt && (
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    آخرین نسخه بازیابی‌شده روی این دستگاه:{' '}
+                    <span className="font-mono font-bold">
+                      {toPersianDigits(formatJalaliDateTime(lastRestoredSnapshotAt))}
+                    </span>
+                  </div>
+                )}
+
+                {!isOnline ? (
+                  <div className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 text-center">
+                    برای دیدن یا بازیابی نسخه‌های ابری به اینترنت متصل شوید.
+                  </div>
+                ) : isLoadingSnapshots && snapshots.length === 0 ? (
+                  <div className="text-xs text-slate-500 py-6 text-center flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>در حال دریافت لیست نسخه‌ها...</span>
+                  </div>
+                ) : snapshots.length === 0 && !hasLegacySnapshot ? (
+                  <div className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-4 text-center">
+                    هنوز هیچ نسخه‌ای با سیستم جدید ذخیره نکرده‌اید. دکمه بالا را بزنید تا اولین نسخه کامل ذخیره شود.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isSyncing || !isOnline}
-                      onClick={() => setConfirmOverride('push')}
-                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-[10px] font-bold hover:bg-amber-100 disabled:opacity-50"
-                    >
-                      <Upload className="w-3 h-3 shrink-0" />
-                      <span>این دستگاه = نسخه آخر</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSyncing || !isOnline}
-                      onClick={() => setConfirmOverride('pull')}
-                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10px] font-bold hover:bg-slate-100 disabled:opacity-50"
-                    >
-                      <Download className="w-3 h-3 shrink-0" />
-                      <span>جایگزینی از ابر</span>
-                    </button>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pl-0.5">
+                    {snapshots.map((snap, idx) => (
+                      <div
+                        key={snap.id}
+                        className={cn(
+                          'border rounded-xl p-3 space-y-2 transition-colors',
+                          idx === 0
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-white dark:bg-slate-800/40 border-slate-200 dark:border-slate-700'
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold font-mono text-slate-900 dark:text-white">
+                                {toPersianDigits(formatJalaliDateTime(snap.createdAt))}
+                              </span>
+                              {idx === 0 && (
+                                <span className="text-[9px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
+                                  جدیدترین
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap">
+                              <span className="inline-flex items-center gap-1">
+                                <Smartphone className="w-3 h-3" />
+                                {snap.device}
+                              </span>
+                              <span>·</span>
+                              <span>
+                                {toPersianDigits(snap.tasksCount)} تسک / {toPersianDigits(snap.daysCount)} روز
+                              </span>
+                              {snap.sizeBytes > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span dir="ltr" className="font-mono">
+                                    {formatBytesCompact(snap.sizeBytes)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            {snap.note && (
+                              <div className="text-[11px] text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800 rounded-md px-2 py-1">
+                                {snap.note}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {confirmRestoreId === snap.id ? (
+                          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-2 space-y-2 text-[11px]">
+                            <p className="text-amber-900 dark:text-amber-200">
+                              کل داده‌های فعلی پایش روی این دستگاه پاک شده و دقیقاً با این نسخه جایگزین می‌شوند. تایید می‌کنید؟
+                            </p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={isRestoringSnapshot}
+                                onClick={() => handleRestoreSnapshot(snap.id)}
+                                className="flex-1 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold"
+                              >
+                                {isRestoringSnapshot ? 'در حال بازیابی...' : 'بله، بازیابی کن'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRestoreId(null)}
+                                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                              >
+                                انصراف
+                              </button>
+                            </div>
+                          </div>
+                        ) : confirmDeleteId === snap.id ? (
+                          <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg p-2 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-rose-800 dark:text-rose-200 font-bold">
+                              این نسخه از ابر حذف شود؟
+                            </span>
+                            <div className="flex gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSnapshot(snap.id)}
+                                className="px-2.5 py-1 rounded bg-rose-600 text-white font-bold"
+                              >
+                                حذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                              >
+                                خیر
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              disabled={isRestoringSnapshot}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setConfirmRestoreId(snap.id);
+                              }}
+                              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:opacity-90 text-white text-[11px] font-bold transition-opacity"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>بازیابی این نسخه</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSnapshot(snap.id)}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="دانلود فایل JSON"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRestoreId(null);
+                                setConfirmDeleteId(snap.id);
+                              }}
+                              className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title="حذف این نسخه از ابر"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+
+                    {hasLegacySnapshot && (
+                      <div className="border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-3 space-y-2 bg-slate-50/70 dark:bg-slate-800/30">
+                        <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                          نسخه قدیمی ابری (قبل از سیستم نسخه‌بندی)
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          اگر داده مهمی روی سرور قدیمی داشتید می‌توانید از اینجا یک بار بازیابی یا دانلودش کنید.
+                        </p>
+                        {confirmRestoreId === LEGACY_SNAPSHOT_ID ? (
+                          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-2 space-y-2 text-[11px]">
+                            <p className="text-amber-900 dark:text-amber-200">
+                              داده‌های محلی فعلی با نسخه قدیمی ابری جایگزین شوند؟
+                            </p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={isRestoringSnapshot}
+                                onClick={() => handleRestoreSnapshot(LEGACY_SNAPSHOT_ID)}
+                                className="flex-1 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold"
+                              >
+                                تایید و بازیابی
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRestoreId(null)}
+                                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                              >
+                                انصراف
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isRestoringSnapshot}
+                              onClick={() => setConfirmRestoreId(LEGACY_SNAPSHOT_ID)}
+                              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold hover:bg-slate-100"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>بازیابی نسخه قدیمی</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSnapshot(LEGACY_SNAPSHOT_ID)}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                              title="دانلود فایل JSON"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -294,7 +556,9 @@ export function AuthGateModal() {
                   onClick={() => setMode('login')}
                   className={cn(
                     'py-1.5 text-xs font-bold rounded-lg transition-all',
-                    mode === 'login' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs' : 'text-slate-500'
+                    mode === 'login'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500'
                   )}
                 >
                   ورود
@@ -304,7 +568,9 @@ export function AuthGateModal() {
                   onClick={() => setMode('signup')}
                   className={cn(
                     'py-1.5 text-xs font-bold rounded-lg transition-all',
-                    mode === 'signup' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs' : 'text-slate-500'
+                    mode === 'signup'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500'
                   )}
                 >
                   ثبت‌نام
@@ -378,11 +644,17 @@ export function AuthGateModal() {
                 className="w-full flex items-center justify-center gap-2 bg-slate-900 dark:bg-indigo-600 hover:opacity-95 disabled:opacity-50 text-white py-2.5 rounded-xl text-xs font-bold transition-all"
               >
                 {mode === 'login' ? <LogIn className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-                <span>{busy ? 'لطفاً صبر کنید...' : mode === 'login' ? 'ورود به حساب' : 'ساخت حساب کاربری'}</span>
+                <span>
+                  {busy
+                    ? 'لطفاً صبر کنید...'
+                    : mode === 'login'
+                    ? 'ورود به حساب'
+                    : 'ساخت حساب کاربری'}
+                </span>
               </button>
 
               <p className="text-[10px] text-slate-400 text-center leading-relaxed">
-                پس از یک بار ورود، حتی در زمان قطع اینترنت تا ۷ روز مستقیم به صورت آفلاین وارد می‌شوید.
+                پس از یک بار ورود، در حالت آفلاین هم مستقیم وارد می‌شوید.
               </p>
             </form>
           )}

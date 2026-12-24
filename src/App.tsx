@@ -65,7 +65,6 @@ export default function App() {
     toggleTheme,
     openAuthModal,
     refreshOnlineStatus,
-    syncCatchUp,
   } = useAuthStore();
   const loadFinanceFromCloud = useFinanceStore(state => state.loadFromCloud);
 
@@ -84,35 +83,16 @@ export default function App() {
     }
   }, [theme]);
 
-  // Listen to online/offline transitions and tab focus/visibility for instant Sync v2 catch-up
+  // Listen to online/offline transitions (automatically flushes shared Finance wallet offline queue)
   useEffect(() => {
-    const handleNetworkChange = () => {
-      refreshOnlineStatus();
-      if (navigator.onLine && profile) {
-        void syncCatchUp();
-      }
-    };
-    const handleFocus = () => {
-      if (navigator.onLine && profile) {
-        void syncCatchUp();
-      }
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine && profile) {
-        void syncCatchUp();
-      }
-    };
+    const handleNetworkChange = () => refreshOnlineStatus();
     window.addEventListener('online', handleNetworkChange);
     window.addEventListener('offline', handleNetworkChange);
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('online', handleNetworkChange);
       window.removeEventListener('offline', handleNetworkChange);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshOnlineStatus, syncCatchUp, profile]);
+  }, [refreshOnlineStatus]);
 
   // Load finance data from Supabase when authenticated
   useEffect(() => {

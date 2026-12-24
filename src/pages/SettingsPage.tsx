@@ -102,10 +102,6 @@ export function SettingsPage() {
         
         if (parsedData && (Array.isArray(parsedData.tasks) || Array.isArray(parsedData.categories) || Array.isArray(parsedData.workDomains))) {
           importData(parsedData);
-          const authState = useAuthStore.getState();
-          if (authState.profile && authState.isOnline) {
-            void authState.pushLocalBackupToCloud();
-          }
           setImportStatus('success');
           setTimeout(() => setImportStatus('idle'), 4000);
         } else {
@@ -326,11 +322,20 @@ export function SettingsPage() {
         {/* SUB-PAGE 3: BACKUP AND RESTORE */}
         {activeSection === 'backup' && (
           <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 shadow-sm space-y-6">
-            <div>
-              <h2 className="font-bold text-base text-[#1A1A1A] mb-1">پشتیبان‌گیری و بازیابی اطلاعات</h2>
-              <p className="text-xs text-gray-500">
-                در این بخش می‌توانید داده‌های خود را به صورت فایل ذخیره کنید یا در صورت تعویض مرورگر/دستگاه بازیابی نمایید.
-              </p>
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="font-bold text-base text-[#1A1A1A] mb-1">پشتیبان‌گیری و بازیابی اطلاعات</h2>
+                <p className="text-xs text-gray-500">
+                  پایش کاملاً روی همین دستگاه ذخیره می‌شود. می‌توانید نسخه کامل را در ابر ذخیره کنید یا به‌صورت فایل JSON خروجی بگیرید.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0 transition-colors"
+              >
+                نسخه‌های ابری پایش
+              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">

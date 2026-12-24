@@ -11,35 +11,25 @@ import { isSupabaseConfigured } from './lib/config';
 import {
   setSyncUserId,
   initSyncStorage,
-  pullFullSnapshotFromCloud,
-  pushFullSnapshotToCloud,
-  flushSyncQueue,
   flushFinanceQueue,
   getPendingSyncCount,
-  mergeSnapshots,
-  enqueueSync,
   clearSyncQueues,
   subscribePendingSyncCount,
-  pullEventsSinceRev,
-  advanceCursorToLatestRev,
-  startRealtimeSync,
-  stopRealtimeSync,
-  subscribeRealtimeStatus,
-  type PulledCloudResult,
-  type SyncEventRow,
-  type RealtimeStatus,
 } from './lib/syncQueue';
 import {
+  listCloudSnapshots,
+  saveCloudSnapshot,
+  downloadCloudSnapshot,
+  deleteCloudSnapshot,
+  type CloudSnapshotMeta,
+  type PayeshSnapshotData,
+} from './lib/snapshotSync';
+import {
   useAppStore,
-  runWithoutCloudSync,
   waitForStoreHydration,
   DEFAULT_WORK_DOMAINS,
   DEFAULT_DOMAIN_WRAPPERS,
-  type Task,
-  type DayPlan,
-  type TimeSegment,
 } from './store';
-import { applySlotDelta, mergeDayPlanSlots, type SlotDelta } from './lib/slotMerge';
 import { safeAuthStorage, idbRemove } from './lib/safeStorage';
 
 const LOCAL_PREFS_KEY = 'payesh-local-prefs-v1';
@@ -47,6 +37,8 @@ const LOCAL_PREFS_KEY = 'payesh-local-prefs-v1';
 interface LocalPrefs {
   lastModule: 'payesh' | 'finance';
   theme: 'light' | 'dark';
+  lastSavedSnapshotAt?: string | null;
+  lastRestoredSnapshotAt?: string | null;
 }
 
 function readLocalPrefs(): LocalPrefs {
@@ -57,19 +49,50 @@ function readLocalPrefs(): LocalPrefs {
       return {
         lastModule: p.lastModule === 'finance' ? 'finance' : 'payesh',
         theme: p.theme === 'dark' ? 'dark' : 'light',
+        lastSavedSnapshotAt: p.lastSavedSnapshotAt || null,
+        lastRestoredSnapshotAt: p.lastRestoredSnapshotAt || null,
       };
     }
   } catch {
     // ignore
   }
-  return { lastModule: 'payesh', theme: 'light' };
+  return {
+    lastModule: 'payesh',
+    theme: 'light',
+    lastSavedSnapshotAt: null,
+    lastRestoredSnapshotAt: null,
+  };
 }
 
 function writeLocalPrefs(prefs: LocalPrefs) {
   safeAuthStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(prefs));
 }
 
-export type AuthStatus = 'initializing' | 'authenticated' | 'offline_authenticated' | 'unauthenticated' | 'unconfigured';
+function getCurrentPayeshSnapshot(): PayeshSnapshotData {
+  const st = useAppStore.getState();
+  return {
+    categories: st.categories || [],
+    workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
+    domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
+    weeklyRoutines: st.weeklyRoutines || [],
+    savedFilters: st.savedFilters || [],
+    annualProjects: st.annualProjects || [],
+    annualStartDate: st.annualStartDate || null,
+    selectedYear: st.selectedYear || 1405,
+    isEffectiveTimeMode: Boolean(st.isEffectiveTimeMode),
+    plannerColorMode: st.plannerColorMode || 'category',
+    tasks: st.tasks || [],
+    dayPlans: st.dayPlans || {},
+    segments: st.segments || [],
+  };
+}
+
+export type AuthStatus =
+  | 'initializing'
+  | 'authenticated'
+  | 'offline_authenticated'
+  | 'unauthenticated'
+  | 'unconfigured';
 
 interface AuthState {
   status: AuthStatus;
@@ -77,11 +100,18 @@ interface AuthState {
   lastModule: 'payesh' | 'finance';
   theme: 'light' | 'dark';
   isOnline: boolean;
-  isSyncing: boolean;
-  pendingSyncCount: number;
-  realtimeStatus: RealtimeStatus;
+  pendingSyncCount: number; // Shared Finance wallet offline ops only
   authModalOpen: boolean;
   error: string | null;
+
+  // Manual versioned snapshots for Payesh
+  snapshots: CloudSnapshotMeta[];
+  hasLegacySnapshot: boolean;
+  isLoadingSnapshots: boolean;
+  isSavingSnapshot: boolean;
+  isRestoringSnapshot: boolean;
+  lastSavedSnapshotAt: string | null;
+  lastRestoredSnapshotAt: string | null;
 
   initialize: () => Promise<void>;
   openAuthModal: () => void;
@@ -90,145 +120,26 @@ interface AuthState {
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  signUp: (email: string, password: string, username: string, displayName: string) => Promise<{ ok: boolean; error?: string }>;
+  signUp: (
+    email: string,
+    password: string,
+    username: string,
+    displayName: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
-  syncNow: () => Promise<{ ok: boolean; message: string }>;
-  syncCatchUp: () => Promise<void>;
-  pushLocalBackupToCloud: () => Promise<boolean>;
-  forcePushLocalToCloud: () => Promise<{ ok: boolean; message: string }>;
-  forcePullCloudToLocal: () => Promise<{ ok: boolean; message: string }>;
-  clearOfflineCacheAndRefetch: () => Promise<{ ok: boolean; message: string }>;
   updateDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
   refreshOnlineStatus: () => void;
+
+  // Manual snapshot operations
+  fetchSnapshots: () => Promise<{ ok: boolean; error?: string }>;
+  saveSnapshotToCloud: (note?: string) => Promise<{ ok: boolean; message: string; meta?: CloudSnapshotMeta }>;
+  restoreSnapshotFromCloud: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
+  downloadSnapshotJson: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
+  removeSnapshotFromCloud: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
+  clearOfflineCacheAndRefetch: () => Promise<{ ok: boolean; message: string }>;
 }
 
 const initialPrefs = readLocalPrefs();
-let fallbackSyncTimer: number | null = null;
-
-function applyRemoteSyncEvent(ev: SyncEventRow) {
-  runWithoutCloudSync(() => {
-    useAppStore.setState((cur) => {
-      if (ev.entity_type === 'task') {
-        if (ev.op === 'delete') {
-          return { tasks: cur.tasks.filter((t) => t.id !== ev.entity_id) };
-        }
-        const incoming = ev.payload as Task | undefined;
-        if (!incoming || !incoming.id || (incoming as { _deleted?: boolean })._deleted) {
-          return { tasks: cur.tasks.filter((t) => t.id !== ev.entity_id) };
-        }
-        const idx = cur.tasks.findIndex((t) => t.id === incoming.id);
-        if (idx === -1) {
-          return { tasks: [...cur.tasks, incoming] };
-        }
-        const next = [...cur.tasks];
-        next[idx] = incoming;
-        return { tasks: next };
-      }
-
-      if (ev.entity_type === 'slot') {
-        const delta = ev.payload as SlotDelta | undefined;
-        if (!delta || !delta.date || !delta.sectionId || !delta.slotId) return cur;
-        const nextPlan = applySlotDelta(cur.dayPlans[delta.date], delta);
-        return {
-          dayPlans: {
-            ...cur.dayPlans,
-            [delta.date]: nextPlan,
-          },
-        };
-      }
-
-      if (ev.entity_type === 'day') {
-        const incoming = ev.payload as DayPlan | undefined;
-        if (!incoming || !incoming.date) return cur;
-        const existing = cur.dayPlans[incoming.date];
-        const mergedPlan = existing
-          ? mergeDayPlanSlots(existing, incoming).merged
-          : incoming;
-        return {
-          dayPlans: {
-            ...cur.dayPlans,
-            [incoming.date]: mergedPlan,
-          },
-        };
-      }
-
-      if (ev.entity_type === 'segment') {
-        if (ev.op === 'delete') {
-          return { segments: (cur.segments || []).filter((s) => s.id !== ev.entity_id) };
-        }
-        const incoming = ev.payload as TimeSegment | undefined;
-        if (!incoming || !incoming.id || (incoming as { _deleted?: boolean })._deleted) {
-          return { segments: (cur.segments || []).filter((s) => s.id !== ev.entity_id) };
-        }
-        const existingList = cur.segments || [];
-        const idx = existingList.findIndex((s) => s.id === incoming.id);
-        if (idx === -1) {
-          return { segments: [...existingList, incoming] };
-        }
-        const next = [...existingList];
-        next[idx] = incoming;
-        return { segments: next };
-      }
-
-      if (ev.entity_type === 'settings' && ev.payload && typeof ev.payload === 'object') {
-        const p = ev.payload as Record<string, any>;
-        const patch: Record<string, unknown> = {};
-        if (Array.isArray(p.categories)) patch.categories = p.categories;
-        if (Array.isArray(p.work_domains || p.workDomains)) {
-          patch.workDomains = p.work_domains || p.workDomains;
-        }
-        if (Array.isArray(p.domain_wrappers || p.domainWrappers)) {
-          patch.domainWrappers = p.domain_wrappers || p.domainWrappers;
-        }
-        if (Array.isArray(p.weekly_routines || p.weeklyRoutines)) {
-          patch.weeklyRoutines = p.weekly_routines || p.weeklyRoutines;
-        }
-        if (Array.isArray(p.saved_filters || p.savedFilters)) {
-          patch.savedFilters = p.saved_filters || p.savedFilters;
-        }
-        if (Array.isArray(p.annual_projects || p.annualProjects)) {
-          patch.annualProjects = p.annual_projects || p.annualProjects;
-        }
-        if ('annual_start_date' in p || 'annualStartDate' in p) {
-          patch.annualStartDate = p.annual_start_date ?? p.annualStartDate ?? null;
-        }
-        if (typeof (p.selected_year ?? p.selectedYear) === 'number') {
-          patch.selectedYear = p.selected_year ?? p.selectedYear;
-        }
-        if (typeof (p.is_effective_time_mode ?? p.isEffectiveTimeMode) === 'boolean') {
-          patch.isEffectiveTimeMode = p.is_effective_time_mode ?? p.isEffectiveTimeMode;
-        }
-        const colorMode = p.planner_color_mode ?? p.plannerColorMode;
-        if (colorMode === 'category' || colorMode === 'domain' || colorMode === 'wrapper') {
-          patch.plannerColorMode = colorMode;
-        }
-        return patch;
-      }
-
-      return cur;
-    });
-  });
-}
-
-function bindRealtime(userId: string) {
-  startRealtimeSync(userId, {
-    onSyncEvent: (ev) => {
-      applyRemoteSyncEvent(ev);
-    },
-    onFallbackTableChange: () => {
-      if (fallbackSyncTimer !== null) {
-        window.clearTimeout(fallbackSyncTimer);
-      }
-      fallbackSyncTimer = window.setTimeout(() => {
-        fallbackSyncTimer = null;
-        void useAuthStore.getState().syncNow();
-      }, 800);
-    },
-    onReconnect: () => {
-      void useAuthStore.getState().syncCatchUp();
-    },
-  });
-}
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   status: isSupabaseConfigured() ? 'initializing' : 'unconfigured',
@@ -236,57 +147,84 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   lastModule: initialPrefs.lastModule,
   theme: initialPrefs.theme,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
-  isSyncing: false,
   pendingSyncCount: getPendingSyncCount(),
-  realtimeStatus: 'offline',
   authModalOpen: false,
   error: null,
 
-  openAuthModal: () => set({ authModalOpen: true, error: null }),
+  snapshots: [],
+  hasLegacySnapshot: false,
+  isLoadingSnapshots: false,
+  isSavingSnapshot: false,
+  isRestoringSnapshot: false,
+  lastSavedSnapshotAt: initialPrefs.lastSavedSnapshotAt || null,
+  lastRestoredSnapshotAt: initialPrefs.lastRestoredSnapshotAt || null,
+
+  openAuthModal: () => {
+    set({ authModalOpen: true, error: null });
+    if (get().profile && navigator.onLine) {
+      void get().fetchSnapshots();
+    }
+  },
   closeAuthModal: () => set({ authModalOpen: false, error: null }),
 
   refreshOnlineStatus: () => {
     const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
     set({ isOnline: online, pendingSyncCount: getPendingSyncCount() });
     if (online && get().profile) {
-      void flushSyncQueue().then(() => {
+      void flushFinanceQueue().then(() => {
         set({ pendingSyncCount: getPendingSyncCount() });
       });
     }
   },
 
   setLastModule: (mod) => {
-    const theme = get().theme;
-    writeLocalPrefs({ lastModule: mod, theme });
+    const s = get();
+    writeLocalPrefs({
+      lastModule: mod,
+      theme: s.theme,
+      lastSavedSnapshotAt: s.lastSavedSnapshotAt,
+      lastRestoredSnapshotAt: s.lastRestoredSnapshotAt,
+    });
     set({ lastModule: mod });
 
-    const prof = get().profile;
+    const prof = s.profile;
     if (prof) {
       const updated: UserProfile = { ...prof, last_module: mod };
       saveOfflineProfile(updated);
       set({ profile: updated });
       const sb = getSupabase();
       if (sb && navigator.onLine) {
-        sb.from('profiles').update({ last_module: mod, updated_at: new Date().toISOString() }).eq('id', prof.id).then(() => {});
+        sb.from('profiles')
+          .update({ last_module: mod, updated_at: new Date().toISOString() })
+          .eq('id', prof.id)
+          .then(() => {});
       }
     }
   },
 
   setTheme: (theme) => {
-    const lastModule = get().lastModule;
-    writeLocalPrefs({ lastModule, theme });
+    const s = get();
+    writeLocalPrefs({
+      lastModule: s.lastModule,
+      theme,
+      lastSavedSnapshotAt: s.lastSavedSnapshotAt,
+      lastRestoredSnapshotAt: s.lastRestoredSnapshotAt,
+    });
     set({ theme });
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('dark', theme === 'dark');
     }
-    const prof = get().profile;
+    const prof = s.profile;
     if (prof) {
       const updated: UserProfile = { ...prof, theme };
       saveOfflineProfile(updated);
       set({ profile: updated });
       const sb = getSupabase();
       if (sb && navigator.onLine) {
-        sb.from('profiles').update({ theme, updated_at: new Date().toISOString() }).eq('id', prof.id).then(() => {});
+        sb.from('profiles')
+          .update({ theme, updated_at: new Date().toISOString() })
+          .eq('id', prof.id)
+          .then(() => {});
       }
     }
   },
@@ -296,7 +234,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   initialize: async () => {
-    // Apply theme right away
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('dark', get().theme === 'dark');
     }
@@ -306,9 +243,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return;
     }
 
+    await initSyncStorage();
+
     const offlineProfile = loadOfflineProfile();
     if (offlineProfile) {
-      // Offline-first: immediately let previously authenticated user in without blocking on network
       touchLastActive();
       setSyncUserId(offlineProfile.id);
       set({
@@ -357,7 +295,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           theme: profData.theme === 'dark' ? 'dark' : 'light',
         };
         saveOfflineProfile(profile);
-        writeLocalPrefs({ lastModule: profile.last_module, theme: profile.theme });
+        writeLocalPrefs({
+          lastModule: profile.last_module,
+          theme: profile.theme,
+          lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+          lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
+        });
         if (typeof document !== 'undefined') {
           document.documentElement.classList.toggle('dark', profile.theme === 'dark');
         }
@@ -368,12 +311,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           lastModule: profile.last_module,
           theme: profile.theme,
         });
-        await Promise.all([waitForStoreHydration(), initSyncStorage()]);
-        await get().syncNow();
-        bindRealtime(profile.id);
+        // Flush any pending Finance offline ops (Payesh stays 100% local!)
+        void flushFinanceQueue();
       } else {
-        // Create fallback profile if missing
-        const fallbackUsername = normalizeUsername((user.email || 'user').split('@')[0]) || `user_${user.id.slice(0, 6)}`;
+        const fallbackUsername =
+          normalizeUsername((user.email || 'user').split('@')[0]) || `user_${user.id.slice(0, 6)}`;
         const { data: inserted } = await sb
           .from('profiles')
           .upsert({
@@ -399,9 +341,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           saveOfflineProfile(profile);
           setSyncUserId(profile.id);
           set({ profile, status: 'authenticated' });
-          await Promise.all([waitForStoreHydration(), initSyncStorage()]);
-          await get().syncNow();
-          bindRealtime(profile.id);
+          void flushFinanceQueue();
         }
       }
     } catch (err) {
@@ -459,7 +399,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           };
 
       saveOfflineProfile(profile);
-      writeLocalPrefs({ lastModule: profile.last_module, theme: profile.theme });
+      writeLocalPrefs({
+        lastModule: profile.last_module,
+        theme: profile.theme,
+        lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+        lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
+      });
       if (typeof document !== 'undefined') {
         document.documentElement.classList.toggle('dark', profile.theme === 'dark');
       }
@@ -469,12 +414,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         status: 'authenticated',
         lastModule: profile.last_module,
         theme: profile.theme,
-        authModalOpen: false,
       });
 
-      await Promise.all([waitForStoreHydration(), initSyncStorage()]);
-      await get().syncNow();
-      bindRealtime(profile.id);
+      // Keep modal open after login so user can immediately see snapshots and choose restore or save!
+      await get().fetchSnapshots();
+      void flushFinanceQueue();
       return { ok: true };
     } catch (err) {
       const msg = String((err as Error)?.message || 'خطا در اتصال به سرور.');
@@ -539,12 +483,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({
         profile,
         status: 'authenticated',
-        authModalOpen: false,
       });
 
-      // Push any existing local Payesh data to the newly created cloud account
-      await get().pushLocalBackupToCloud();
-      bindRealtime(profile.id);
+      // Save an initial snapshot if user already has local Payesh data
+      await waitForStoreHydration();
+      const st = useAppStore.getState();
+      if (st.tasks.length > 0 || Object.keys(st.dayPlans || {}).length > 0) {
+        await get().saveSnapshotToCloud('نسخه اولیه هنگام ثبت‌نام');
+      } else {
+        await get().fetchSnapshots();
+      }
       return { ok: true };
     } catch (err) {
       const msg = String((err as Error)?.message || 'خطا در ساخت حساب کاربری.');
@@ -554,11 +502,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signOut: async () => {
-    stopRealtimeSync();
-    if (fallbackSyncTimer !== null) {
-      window.clearTimeout(fallbackSyncTimer);
-      fallbackSyncTimer = null;
-    }
     const sb = getSupabase();
     try {
       if (sb && navigator.onLine) {
@@ -571,222 +514,156 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     setSyncUserId(null);
     set({
       profile: null,
+      snapshots: [],
+      hasLegacySnapshot: false,
       status: isSupabaseConfigured() ? 'unauthenticated' : 'unconfigured',
     });
   },
 
-  pushLocalBackupToCloud: async () => {
-    const res = await get().forcePushLocalToCloud();
-    return res.ok;
-  },
-
-  forcePushLocalToCloud: async () => {
+  fetchSnapshots: async () => {
     const prof = get().profile;
-    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
-    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است؛ امکان ارسال اجباری وجود ندارد.' };
-    const st = useAppStore.getState();
-    set({ isSyncing: true });
+    if (!prof) return { ok: false, error: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, error: 'اینترنت قطع است.' };
+
+    set({ isLoadingSnapshots: true });
     try {
-      const res = await pushFullSnapshotToCloud(
-        prof.id,
-        {
-          categories: st.categories,
-          workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
-          domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
-          weeklyRoutines: st.weeklyRoutines,
-          savedFilters: st.savedFilters,
-          annualProjects: st.annualProjects,
-          annualStartDate: st.annualStartDate,
-          selectedYear: st.selectedYear || 1405,
-          isEffectiveTimeMode: st.isEffectiveTimeMode,
-          plannerColorMode: st.plannerColorMode,
-          tasks: st.tasks,
-          dayPlans: st.dayPlans,
-          segments: st.segments || [],
-        },
-        { forceFreshTimestamps: true, markMissingAsDeleted: true }
-      );
-      if (!res.ok) {
-        return { ok: false, message: `خطا در ارسال کامل به سرور: ${res.error || 'نامشخص'}` };
+      const res = await listCloudSnapshots(prof.id);
+      if (res.ok) {
+        set({ snapshots: res.snapshots, hasLegacySnapshot: res.hasLegacy });
+        return { ok: true };
       }
-      // Stamp the pushed timestamp onto local records so future merges stay consistent
-      if (res.pushedIso) {
-        const ts = res.pushedIso;
-        runWithoutCloudSync(() => {
-          useAppStore.setState((cur) => {
-            const nextDays: typeof cur.dayPlans = {};
-            Object.entries(cur.dayPlans || {}).forEach(([d, p]) => {
-              nextDays[d] = { ...p, updatedAt: ts };
-            });
-            return {
-              tasks: cur.tasks.map((t) => ({ ...t, updatedAt: ts })),
-              dayPlans: nextDays,
-              segments: (cur.segments || []).map((s) => ({ ...s, updatedAt: ts })),
-            };
-          });
-        });
-      }
-      await advanceCursorToLatestRev(prof.id);
-      touchLastActive();
-      return { ok: true, message: 'نسخه همین دستگاه به‌عنوان آخرین نسخه در ابر ثبت شد.' };
+      return { ok: false, error: res.error };
     } finally {
-      set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
+      set({ isLoadingSnapshots: false });
     }
   },
 
-  forcePullCloudToLocal: async () => {
-    const prof = get().profile;
-    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
-    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است.' };
-    set({ isSyncing: true });
-    try {
-      const cloud = await pullFullSnapshotFromCloud(prof.id);
-      if (!cloud) return { ok: false, message: 'خطا در دریافت اطلاعات از سرور.' };
-      if (cloud.empty) return { ok: false, message: 'هیچ داده‌ای روی سرور ذخیره نشده است.' };
-      const cloudData = cloud as PulledCloudResult;
-      await clearSyncQueues();
-      runWithoutCloudSync(() => {
-        useAppStore.setState({
-          categories: cloudData.categories,
-          workDomains: cloudData.workDomains.length > 0 ? cloudData.workDomains : DEFAULT_WORK_DOMAINS,
-          domainWrappers: cloudData.domainWrappers.length > 0 ? cloudData.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
-          weeklyRoutines: cloudData.weeklyRoutines,
-          savedFilters: cloudData.savedFilters,
-          annualProjects: cloudData.annualProjects,
-          annualStartDate: cloudData.annualStartDate,
-          selectedYear: cloudData.selectedYear,
-          isEffectiveTimeMode: cloudData.isEffectiveTimeMode,
-          plannerColorMode: cloudData.plannerColorMode,
-          tasks: cloudData.tasks,
-          dayPlans: cloudData.dayPlans,
-          segments: cloudData.segments,
-        });
-      });
-      await advanceCursorToLatestRev(prof.id);
-      touchLastActive();
-      return { ok: true, message: 'نسخه ابری جایگزین اطلاعات این دستگاه شد.' };
-    } finally {
-      set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
-    }
-  },
-
-  syncCatchUp: async () => {
-    const prof = get().profile;
-    if (!prof || !navigator.onLine || get().isSyncing) return;
-    await Promise.all([waitForStoreHydration(), initSyncStorage()]);
-    await flushSyncQueue();
-    const res = await pullEventsSinceRev(prof.id, applyRemoteSyncEvent);
-    if (!res.supported) {
-      await get().syncNow();
-    } else if (res.appliedCount > 0) {
-      touchLastActive();
-    }
-  },
-
-  syncNow: async () => {
+  saveSnapshotToCloud: async (note = '') => {
     const prof = get().profile;
     if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
     if (!navigator.onLine) {
-      set({ status: 'offline_authenticated' });
-      return { ok: false, message: 'اینترنت قطع است؛ تغییرات در صف ذخیره شدند.' };
+      return { ok: false, message: 'اینترنت قطع است؛ برای ذخیره نسخه در ابر آنلاین شوید.' };
     }
 
-    await Promise.all([waitForStoreHydration(), initSyncStorage()]);
-    set({ isSyncing: true });
+    await waitForStoreHydration();
+    set({ isSavingSnapshot: true });
     try {
-      // 1. Flush pending Payesh & Finance offline changes first
-      const [flushRes] = await Promise.all([flushSyncQueue(), flushFinanceQueue()]);
-
-      // 2. Pull cloud snapshot with updated_at metadata & tombstones
-      const cloud = await pullFullSnapshotFromCloud(prof.id);
-      if (!cloud) {
-        return {
-          ok: false,
-          message: flushRes.lastError
-            ? `خطا در ارتباط با سرور: ${flushRes.lastError}`
-            : 'خطا در ارتباط با سرور.',
-        };
+      const snapshot = getCurrentPayeshSnapshot();
+      const res = await saveCloudSnapshot(prof.id, snapshot, note);
+      if (!res.ok || !res.meta) {
+        return { ok: false, message: `خطا در ذخیره نسخه: ${res.error || 'نامشخص'}` };
       }
-
-      const st = useAppStore.getState();
-
-      if (cloud.empty) {
-        if (st.tasks.length > 0 || st.categories.length > 0 || Object.keys(st.dayPlans).length > 0) {
-          const pushed = await get().forcePushLocalToCloud();
-          return pushed;
-        }
-        return { ok: true, message: 'داده‌های دستگاه با حساب ابری همگام شد.' };
-      }
-
-      const cloudData = cloud as PulledCloudResult;
-
-      // 3. True two-way record-level merge (prevents one device wiping another & propagates deletes!)
-      const { merged, tasksToPush, daysToPush, segmentsToPush, stats } = mergeSnapshots(
-        {
-          categories: st.categories,
-          workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
-          domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
-          weeklyRoutines: st.weeklyRoutines,
-          savedFilters: st.savedFilters,
-          annualProjects: st.annualProjects,
-          annualStartDate: st.annualStartDate,
-          selectedYear: st.selectedYear || 1405,
-          isEffectiveTimeMode: st.isEffectiveTimeMode,
-          plannerColorMode: st.plannerColorMode,
-          tasks: st.tasks,
-          dayPlans: st.dayPlans,
-          segments: st.segments || [],
-        },
-        cloudData
-      );
-
-      // 4. Apply merged result without echoing everything back
-      runWithoutCloudSync(() => {
-        useAppStore.setState({
-          categories: merged.categories,
-          workDomains: merged.workDomains.length > 0 ? merged.workDomains : DEFAULT_WORK_DOMAINS,
-          domainWrappers: merged.domainWrappers.length > 0 ? merged.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
-          weeklyRoutines: merged.weeklyRoutines,
-          savedFilters: merged.savedFilters,
-          annualProjects: merged.annualProjects,
-          annualStartDate: merged.annualStartDate,
-          selectedYear: merged.selectedYear,
-          isEffectiveTimeMode: merged.isEffectiveTimeMode,
-          plannerColorMode: merged.plannerColorMode,
-          tasks: merged.tasks,
-          dayPlans: merged.dayPlans,
-          segments: merged.segments,
-        });
+      const savedAt = res.meta.createdAt;
+      writeLocalPrefs({
+        lastModule: get().lastModule,
+        theme: get().theme,
+        lastSavedSnapshotAt: savedAt,
+        lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
       });
-
-      // 5. Push ONLY locally newer / cloud-missing records back up
-      let pushError: string | undefined = flushRes.lastError;
-      if (tasksToPush.length > 0 || daysToPush.length > 0 || segmentsToPush.length > 0) {
-        tasksToPush.forEach((t) => enqueueSync({ type: 'task_upsert', id: t.id, data: t }));
-        daysToPush.forEach((d) => enqueueSync({ type: 'day_upsert', date: d.date, data: d.data }));
-        segmentsToPush.forEach((s) => enqueueSync({ type: 'segment_upsert', id: s.id, data: s }));
-        const postFlush = await flushSyncQueue();
-        if (!postFlush.ok) pushError = postFlush.lastError;
-      }
-
-      await advanceCursorToLatestRev(prof.id);
+      set((cur) => ({
+        lastSavedSnapshotAt: savedAt,
+        snapshots: [res.meta!, ...cur.snapshots.filter((x) => x.id !== res.meta!.id)],
+      }));
       touchLastActive();
-      set({ status: 'authenticated', pendingSyncCount: getPendingSyncCount() });
-      if (pushError) {
-        return { ok: false, message: `بخشی از تغییرات ارسال نشد: ${pushError}` };
-      }
-      const msg =
-        stats.pushedLocalTasks > 0 || stats.pushedLocalDays > 0
-          ? `ادغام دوطرفه انجام شد (${stats.pushedLocalTasks} تسک و ${stats.pushedLocalDays} روز محلی حفظ و ارسال شد).`
-          : 'همگام‌سازی دوطرفه با موفقیت انجام شد.';
-      return { ok: true, message: msg };
+      return { ok: true, message: 'کل دیتابیس پایش با موفقیت در ابر ذخیره شد.', meta: res.meta };
     } finally {
-      set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
+      set({ isSavingSnapshot: false });
     }
   },
 
-  clearOfflineCacheAndRefetch: async () => {
+  restoreSnapshotFromCloud: async (snapshotId: string) => {
     const prof = get().profile;
+    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است.' };
+
+    await waitForStoreHydration();
+    set({ isRestoringSnapshot: true });
+    try {
+      const res = await downloadCloudSnapshot(prof.id, snapshotId);
+      if (!res.ok || !res.snapshot) {
+        return { ok: false, message: res.error || 'خطا در دریافت نسخه از ابر.' };
+      }
+      const snap = res.snapshot;
+      useAppStore.setState({
+        categories: snap.categories || [],
+        workDomains:
+          Array.isArray(snap.workDomains) && snap.workDomains.length > 0
+            ? snap.workDomains
+            : DEFAULT_WORK_DOMAINS,
+        domainWrappers:
+          Array.isArray(snap.domainWrappers) && snap.domainWrappers.length > 0
+            ? snap.domainWrappers
+            : DEFAULT_DOMAIN_WRAPPERS,
+        weeklyRoutines: snap.weeklyRoutines || [],
+        savedFilters: snap.savedFilters || [],
+        annualProjects: snap.annualProjects || [],
+        annualStartDate: snap.annualStartDate || null,
+        selectedYear: snap.selectedYear || 1405,
+        isEffectiveTimeMode: Boolean(snap.isEffectiveTimeMode),
+        plannerColorMode: snap.plannerColorMode || 'category',
+        tasks: snap.tasks || [],
+        dayPlans: snap.dayPlans || {},
+        segments: snap.segments || [],
+      });
+
+      const restoredAt = res.meta?.createdAt || new Date().toISOString();
+      writeLocalPrefs({
+        lastModule: get().lastModule,
+        theme: get().theme,
+        lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+        lastRestoredSnapshotAt: restoredAt,
+      });
+      set({ lastRestoredSnapshotAt: restoredAt });
+      touchLastActive();
+      return { ok: true, message: 'نسخه انتخاب‌شده با موفقیت جایگزین اطلاعات این دستگاه شد.' };
+    } finally {
+      set({ isRestoringSnapshot: false });
+    }
+  },
+
+  downloadSnapshotJson: async (snapshotId: string) => {
+    const prof = get().profile;
+    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است.' };
+
+    const res = await downloadCloudSnapshot(prof.id, snapshotId);
+    if (!res.ok || !res.snapshot) {
+      return { ok: false, message: res.error || 'خطا در دانلود نسخه.' };
+    }
+    try {
+      const jsonStr = JSON.stringify(res.snapshot, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = (res.meta?.createdAt || new Date().toISOString()).slice(0, 16).replace(/[:T]/g, '-');
+      a.href = url;
+      a.download = `payesh_snapshot_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return { ok: true, message: 'فایل JSON این نسخه دانلود شد.' };
+    } catch {
+      return { ok: false, message: 'خطا در ایجاد فایل دانلود.' };
+    }
+  },
+
+  removeSnapshotFromCloud: async (snapshotId: string) => {
+    const prof = get().profile;
+    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است.' };
+
+    const res = await deleteCloudSnapshot(prof.id, snapshotId);
+    if (!res.ok) {
+      return { ok: false, message: `خطا در حذف نسخه: ${res.error || 'نامشخص'}` };
+    }
+    set((cur) => ({
+      snapshots: cur.snapshots.filter((s) => s.id !== snapshotId),
+    }));
+    return { ok: true, message: 'نسخه از ابر حذف شد.' };
+  },
+
+  clearOfflineCacheAndRefetch: async () => {
     await clearSyncQueues();
     await idbRemove('daily-planner-storage-v2');
     await idbRemove('payesh-finance-storage-v1');
@@ -795,37 +672,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch {
       // ignore
     }
-
-    if (prof && navigator.onLine) {
-      set({ isSyncing: true });
-      try {
-        const cloud = await pullFullSnapshotFromCloud(prof.id);
-        if (cloud && !cloud.empty) {
-          const cloudData = cloud as PulledCloudResult;
-          runWithoutCloudSync(() => {
-            useAppStore.setState({
-              categories: cloudData.categories,
-              workDomains: cloudData.workDomains.length > 0 ? cloudData.workDomains : DEFAULT_WORK_DOMAINS,
-              domainWrappers: cloudData.domainWrappers.length > 0 ? cloudData.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
-              weeklyRoutines: cloudData.weeklyRoutines,
-              savedFilters: cloudData.savedFilters,
-              annualProjects: cloudData.annualProjects,
-              annualStartDate: cloudData.annualStartDate,
-              selectedYear: cloudData.selectedYear,
-              isEffectiveTimeMode: cloudData.isEffectiveTimeMode,
-              plannerColorMode: cloudData.plannerColorMode,
-              tasks: cloudData.tasks,
-              dayPlans: cloudData.dayPlans,
-              segments: cloudData.segments,
-            });
-          });
-        }
-        return { ok: true, message: 'حافظه آفلاین پاک شد و آخرین نسخه از ابر دریافت شد.' };
-      } finally {
-        set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
-      }
-    }
-    return { ok: true, message: 'حافظه آفلاین دستگاه پاک‌سازی شد.' };
+    set({ pendingSyncCount: getPendingSyncCount() });
+    return {
+      ok: true,
+      message: 'حافظه آفلاین دستگاه پاک شد. برای بازگردانی پایش، یکی از نسخه‌های ابری را بازیابی کنید.',
+    };
   },
 
   updateDisplayName: async (displayName) => {
@@ -847,12 +698,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 }));
 
-// Keep pendingSyncCount and realtimeStatus reactive in store
 if (typeof window !== 'undefined') {
   subscribePendingSyncCount((count) => {
     useAuthStore.setState({ pendingSyncCount: count });
-  });
-  subscribeRealtimeStatus((realtimeStatus) => {
-    useAuthStore.setState({ realtimeStatus });
   });
 }
