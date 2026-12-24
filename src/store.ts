@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { format } from 'date-fns';
 import { safeAsyncStorage } from './lib/safeStorage';
 import { enqueueSync } from './lib/syncQueue';
+import { diffDayPlanSlots } from './lib/slotMerge';
 import { pruneEmptyDayPlanSlots } from './lib/pruneUtils';
 
 // One-time cleanup of bloated historical undo snapshots from previous localStorage versions
@@ -172,6 +173,7 @@ export interface Slot {
   quality?: Quality;
   isCompleted: boolean;
   plannedMinutes?: number;
+  updatedAt?: string;
 }
 
 export interface DaySection {
@@ -613,6 +615,7 @@ export const useAppStore = create<AppState>()(
       
       updateSlot: (date, sectionId, slotId, updates) => set((state) => {
         const history = pushHistory(state);
+        const nowIso = new Date().toISOString();
         const plan = state.dayPlans[date] || { date, sections: generateEmptySections() };
         
         const updatedSections = plan.sections.map(sec => {
@@ -621,7 +624,7 @@ export const useAppStore = create<AppState>()(
             ...sec,
             slots: sec.slots.map(slot => {
               if (slot.id !== slotId) return slot;
-              return { ...slot, ...updates };
+              return { ...slot, ...updates, updatedAt: nowIso };
             })
           };
         });
@@ -630,7 +633,7 @@ export const useAppStore = create<AppState>()(
           undoHistory: history,
           dayPlans: {
             ...state.dayPlans,
-            [date]: { ...plan, sections: updatedSections, updatedAt: new Date().toISOString() }
+            [date]: { ...plan, sections: updatedSections, updatedAt: nowIso }
           }
         };
       }),
@@ -643,10 +646,12 @@ export const useAppStore = create<AppState>()(
         const updatedSections = plan.sections.map(sec => {
           if (sec.id !== sectionId) return sec;
           
+          const nowIso = new Date().toISOString();
           const newSlot: Slot = {
             id: `slot-${crypto.randomUUID()}`,
             hour,
             isCompleted: false,
+            updatedAt: nowIso,
           };
           
           // insert it after the last slot of that hour
@@ -1172,6 +1177,22 @@ export const useAppStore = create<AppState>()(
   )
 );
 
+// Wait until Zustand persist finishes reading IndexedDB before first cloud sync runs!
+export function waitForStoreHydration(): Promise<void> {
+  if (useAppStore.persist.hasHydrated()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timeout = window.setTimeout(() => {
+      unsub();
+      resolve();
+    }, 5000);
+    const unsub = useAppStore.persist.onFinishHydration(() => {
+      window.clearTimeout(timeout);
+      unsub();
+      resolve();
+    });
+  });
+}
+
 // Flag to suppress echoing cloud-pulled data right back to Supabase
 let suppressCloudSync = false;
 export function runWithoutCloudSync(fn: () => void) {
@@ -1213,7 +1234,7 @@ useAppStore.subscribe((state, prev) => {
     });
   }
 
-  // Day plans diff (only changed dates)
+  // Day plans diff (only changed dates + exact slot-level deltas!)
   if (state.dayPlans !== prev.dayPlans) {
     const nextDates = Object.keys(state.dayPlans || {});
     for (const date of nextDates) {
@@ -1222,7 +1243,13 @@ useAppStore.subscribe((state, prev) => {
       if (nextPlan !== prevPlan) {
         const stamped = !nextPlan.updatedAt || nextPlan.updatedAt === prevPlan?.updatedAt ? nowIso : nextPlan.updatedAt;
         if (stamped !== nextPlan.updatedAt) dayStampUpdates.set(date, stamped);
-        enqueueSync({ type: 'day_upsert', date, data: { ...nextPlan, updatedAt: stamped } });
+        const slotDeltas = diffDayPlanSlots(date, prevPlan, nextPlan, stamped);
+        enqueueSync({
+          type: 'day_upsert',
+          date,
+          data: { ...nextPlan, updatedAt: stamped },
+          slotDeltas,
+        });
       }
     }
   }

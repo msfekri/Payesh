@@ -12,6 +12,7 @@ export function AuthGateModal() {
     isOnline,
     isSyncing,
     pendingSyncCount,
+    realtimeStatus,
     authModalOpen,
     error,
     closeAuthModal,
@@ -143,6 +144,14 @@ export function AuthGateModal() {
                   {status === 'offline_authenticated' || !isOnline ? (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 text-amber-800 text-[10px] font-bold">
                       <WifiOff className="w-3 h-3" /> آفلاین
+                    </span>
+                  ) : realtimeStatus === 'connected' ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" /> متصل (لحظه‌ای)
+                    </span>
+                  ) : realtimeStatus === 'connecting' ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-100 text-blue-800 text-[10px] font-bold">
+                      <RefreshCw className="w-3 h-3 animate-spin" /> در حال اتصال
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold">

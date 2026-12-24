@@ -403,3 +403,54 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.shared_weekly_reports TO au
 GRANT EXECUTE ON FUNCTION public.is_wallet_member(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.add_wallet_member_by_username(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.find_profile_by_username(text) TO authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 8. SYNC v2: MONOTONIC SERVER REVISION LOG + SUPABASE REALTIME
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.sync_events (
+  rev bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  client_id text NOT NULL DEFAULT '',
+  entity_type text NOT NULL CHECK (entity_type IN ('task', 'slot', 'day', 'segment', 'settings')),
+  entity_id text NOT NULL,
+  op text NOT NULL CHECK (op IN ('upsert', 'delete')),
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_events_user_rev
+  ON public.sync_events (user_id, rev);
+
+ALTER TABLE public.sync_events ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "sync_events_select_own" ON public.sync_events;
+CREATE POLICY "sync_events_select_own" ON public.sync_events
+  FOR SELECT TO authenticated USING (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "sync_events_insert_own" ON public.sync_events;
+CREATE POLICY "sync_events_insert_own" ON public.sync_events
+  FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "sync_events_delete_own" ON public.sync_events;
+CREATE POLICY "sync_events_delete_own" ON public.sync_events
+  FOR DELETE TO authenticated USING (user_id = auth.uid());
+
+GRANT SELECT, INSERT, DELETE ON TABLE public.sync_events TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+DO $$
+DECLARE
+  tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['sync_events', 'tasks', 'day_plans', 'segments', 'payesh_settings', 'expenses']
+  LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = tbl
+    ) AND NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
+    ) THEN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+    END IF;
+  END LOOP;
+END $$;

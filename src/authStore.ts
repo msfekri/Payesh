@@ -10,6 +10,7 @@ import {
 import { isSupabaseConfigured } from './lib/config';
 import {
   setSyncUserId,
+  initSyncStorage,
   pullFullSnapshotFromCloud,
   pushFullSnapshotToCloud,
   flushSyncQueue,
@@ -19,9 +20,26 @@ import {
   enqueueSync,
   clearSyncQueues,
   subscribePendingSyncCount,
+  pullEventsSinceRev,
+  advanceCursorToLatestRev,
+  startRealtimeSync,
+  stopRealtimeSync,
+  subscribeRealtimeStatus,
   type PulledCloudResult,
+  type SyncEventRow,
+  type RealtimeStatus,
 } from './lib/syncQueue';
-import { useAppStore, runWithoutCloudSync, DEFAULT_WORK_DOMAINS, DEFAULT_DOMAIN_WRAPPERS } from './store';
+import {
+  useAppStore,
+  runWithoutCloudSync,
+  waitForStoreHydration,
+  DEFAULT_WORK_DOMAINS,
+  DEFAULT_DOMAIN_WRAPPERS,
+  type Task,
+  type DayPlan,
+  type TimeSegment,
+} from './store';
+import { applySlotDelta, mergeDayPlanSlots, type SlotDelta } from './lib/slotMerge';
 import { safeAuthStorage, idbRemove } from './lib/safeStorage';
 
 const LOCAL_PREFS_KEY = 'payesh-local-prefs-v1';
@@ -61,6 +79,7 @@ interface AuthState {
   isOnline: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
+  realtimeStatus: RealtimeStatus;
   authModalOpen: boolean;
   error: string | null;
 
@@ -74,6 +93,7 @@ interface AuthState {
   signUp: (email: string, password: string, username: string, displayName: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   syncNow: () => Promise<{ ok: boolean; message: string }>;
+  syncCatchUp: () => Promise<void>;
   pushLocalBackupToCloud: () => Promise<boolean>;
   forcePushLocalToCloud: () => Promise<{ ok: boolean; message: string }>;
   forcePullCloudToLocal: () => Promise<{ ok: boolean; message: string }>;
@@ -83,6 +103,132 @@ interface AuthState {
 }
 
 const initialPrefs = readLocalPrefs();
+let fallbackSyncTimer: number | null = null;
+
+function applyRemoteSyncEvent(ev: SyncEventRow) {
+  runWithoutCloudSync(() => {
+    useAppStore.setState((cur) => {
+      if (ev.entity_type === 'task') {
+        if (ev.op === 'delete') {
+          return { tasks: cur.tasks.filter((t) => t.id !== ev.entity_id) };
+        }
+        const incoming = ev.payload as Task | undefined;
+        if (!incoming || !incoming.id || (incoming as { _deleted?: boolean })._deleted) {
+          return { tasks: cur.tasks.filter((t) => t.id !== ev.entity_id) };
+        }
+        const idx = cur.tasks.findIndex((t) => t.id === incoming.id);
+        if (idx === -1) {
+          return { tasks: [...cur.tasks, incoming] };
+        }
+        const next = [...cur.tasks];
+        next[idx] = incoming;
+        return { tasks: next };
+      }
+
+      if (ev.entity_type === 'slot') {
+        const delta = ev.payload as SlotDelta | undefined;
+        if (!delta || !delta.date || !delta.sectionId || !delta.slotId) return cur;
+        const nextPlan = applySlotDelta(cur.dayPlans[delta.date], delta);
+        return {
+          dayPlans: {
+            ...cur.dayPlans,
+            [delta.date]: nextPlan,
+          },
+        };
+      }
+
+      if (ev.entity_type === 'day') {
+        const incoming = ev.payload as DayPlan | undefined;
+        if (!incoming || !incoming.date) return cur;
+        const existing = cur.dayPlans[incoming.date];
+        const mergedPlan = existing
+          ? mergeDayPlanSlots(existing, incoming).merged
+          : incoming;
+        return {
+          dayPlans: {
+            ...cur.dayPlans,
+            [incoming.date]: mergedPlan,
+          },
+        };
+      }
+
+      if (ev.entity_type === 'segment') {
+        if (ev.op === 'delete') {
+          return { segments: (cur.segments || []).filter((s) => s.id !== ev.entity_id) };
+        }
+        const incoming = ev.payload as TimeSegment | undefined;
+        if (!incoming || !incoming.id || (incoming as { _deleted?: boolean })._deleted) {
+          return { segments: (cur.segments || []).filter((s) => s.id !== ev.entity_id) };
+        }
+        const existingList = cur.segments || [];
+        const idx = existingList.findIndex((s) => s.id === incoming.id);
+        if (idx === -1) {
+          return { segments: [...existingList, incoming] };
+        }
+        const next = [...existingList];
+        next[idx] = incoming;
+        return { segments: next };
+      }
+
+      if (ev.entity_type === 'settings' && ev.payload && typeof ev.payload === 'object') {
+        const p = ev.payload as Record<string, any>;
+        const patch: Record<string, unknown> = {};
+        if (Array.isArray(p.categories)) patch.categories = p.categories;
+        if (Array.isArray(p.work_domains || p.workDomains)) {
+          patch.workDomains = p.work_domains || p.workDomains;
+        }
+        if (Array.isArray(p.domain_wrappers || p.domainWrappers)) {
+          patch.domainWrappers = p.domain_wrappers || p.domainWrappers;
+        }
+        if (Array.isArray(p.weekly_routines || p.weeklyRoutines)) {
+          patch.weeklyRoutines = p.weekly_routines || p.weeklyRoutines;
+        }
+        if (Array.isArray(p.saved_filters || p.savedFilters)) {
+          patch.savedFilters = p.saved_filters || p.savedFilters;
+        }
+        if (Array.isArray(p.annual_projects || p.annualProjects)) {
+          patch.annualProjects = p.annual_projects || p.annualProjects;
+        }
+        if ('annual_start_date' in p || 'annualStartDate' in p) {
+          patch.annualStartDate = p.annual_start_date ?? p.annualStartDate ?? null;
+        }
+        if (typeof (p.selected_year ?? p.selectedYear) === 'number') {
+          patch.selectedYear = p.selected_year ?? p.selectedYear;
+        }
+        if (typeof (p.is_effective_time_mode ?? p.isEffectiveTimeMode) === 'boolean') {
+          patch.isEffectiveTimeMode = p.is_effective_time_mode ?? p.isEffectiveTimeMode;
+        }
+        const colorMode = p.planner_color_mode ?? p.plannerColorMode;
+        if (colorMode === 'category' || colorMode === 'domain' || colorMode === 'wrapper') {
+          patch.plannerColorMode = colorMode;
+        }
+        return patch;
+      }
+
+      return cur;
+    });
+  });
+}
+
+function bindRealtime(userId: string) {
+  startRealtimeSync(userId, {
+    onSyncEvent: (ev) => {
+      applyRemoteSyncEvent(ev);
+    },
+    onFallbackTableChange: () => {
+      if (fallbackSyncTimer !== null) {
+        window.clearTimeout(fallbackSyncTimer);
+      }
+      fallbackSyncTimer = window.setTimeout(() => {
+        fallbackSyncTimer = null;
+        void useAuthStore.getState().syncNow();
+      }, 800);
+    },
+    onReconnect: () => {
+      void useAuthStore.getState().syncCatchUp();
+    },
+  });
+}
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   status: isSupabaseConfigured() ? 'initializing' : 'unconfigured',
@@ -92,6 +238,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
   isSyncing: false,
   pendingSyncCount: getPendingSyncCount(),
+  realtimeStatus: 'offline',
   authModalOpen: false,
   error: null,
 
@@ -221,7 +368,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           lastModule: profile.last_module,
           theme: profile.theme,
         });
+        await Promise.all([waitForStoreHydration(), initSyncStorage()]);
         await get().syncNow();
+        bindRealtime(profile.id);
       } else {
         // Create fallback profile if missing
         const fallbackUsername = normalizeUsername((user.email || 'user').split('@')[0]) || `user_${user.id.slice(0, 6)}`;
@@ -250,6 +399,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           saveOfflineProfile(profile);
           setSyncUserId(profile.id);
           set({ profile, status: 'authenticated' });
+          await Promise.all([waitForStoreHydration(), initSyncStorage()]);
+          await get().syncNow();
+          bindRealtime(profile.id);
         }
       }
     } catch (err) {
@@ -320,7 +472,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         authModalOpen: false,
       });
 
+      await Promise.all([waitForStoreHydration(), initSyncStorage()]);
       await get().syncNow();
+      bindRealtime(profile.id);
       return { ok: true };
     } catch (err) {
       const msg = String((err as Error)?.message || 'خطا در اتصال به سرور.');
@@ -390,6 +544,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       // Push any existing local Payesh data to the newly created cloud account
       await get().pushLocalBackupToCloud();
+      bindRealtime(profile.id);
       return { ok: true };
     } catch (err) {
       const msg = String((err as Error)?.message || 'خطا در ساخت حساب کاربری.');
@@ -399,6 +554,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signOut: async () => {
+    stopRealtimeSync();
+    if (fallbackSyncTimer !== null) {
+      window.clearTimeout(fallbackSyncTimer);
+      fallbackSyncTimer = null;
+    }
     const sb = getSupabase();
     try {
       if (sb && navigator.onLine) {
@@ -466,6 +626,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           });
         });
       }
+      await advanceCursorToLatestRev(prof.id);
       touchLastActive();
       return { ok: true, message: 'نسخه همین دستگاه به‌عنوان آخرین نسخه در ابر ثبت شد.' };
     } finally {
@@ -501,10 +662,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           segments: cloudData.segments,
         });
       });
+      await advanceCursorToLatestRev(prof.id);
       touchLastActive();
       return { ok: true, message: 'نسخه ابری جایگزین اطلاعات این دستگاه شد.' };
     } finally {
       set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
+    }
+  },
+
+  syncCatchUp: async () => {
+    const prof = get().profile;
+    if (!prof || !navigator.onLine || get().isSyncing) return;
+    await Promise.all([waitForStoreHydration(), initSyncStorage()]);
+    await flushSyncQueue();
+    const res = await pullEventsSinceRev(prof.id, applyRemoteSyncEvent);
+    if (!res.supported) {
+      await get().syncNow();
+    } else if (res.appliedCount > 0) {
+      touchLastActive();
     }
   },
 
@@ -516,6 +691,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return { ok: false, message: 'اینترنت قطع است؛ تغییرات در صف ذخیره شدند.' };
     }
 
+    await Promise.all([waitForStoreHydration(), initSyncStorage()]);
     set({ isSyncing: true });
     try {
       // 1. Flush pending Payesh & Finance offline changes first
@@ -593,6 +769,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (!postFlush.ok) pushError = postFlush.lastError;
       }
 
+      await advanceCursorToLatestRev(prof.id);
       touchLastActive();
       set({ status: 'authenticated', pendingSyncCount: getPendingSyncCount() });
       if (pushError) {
@@ -670,9 +847,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 }));
 
-// Keep pendingSyncCount reactive whenever queue changes in IndexedDB
+// Keep pendingSyncCount and realtimeStatus reactive in store
 if (typeof window !== 'undefined') {
   subscribePendingSyncCount((count) => {
     useAuthStore.setState({ pendingSyncCount: count });
+  });
+  subscribeRealtimeStatus((realtimeStatus) => {
+    useAuthStore.setState({ realtimeStatus });
   });
 }
