@@ -37,8 +37,15 @@ export interface TinyAsrCacheStats {
 
 export async function checkWasmRuntimeAvailable(): Promise<boolean> {
   try {
-    const res = await fetch(TINYASR_WASM_JS_PATH, { method: 'HEAD', cache: 'no-cache' });
-    return res.ok;
+    const [jsRes, wasmRes] = await Promise.all([
+      fetch(TINYASR_WASM_JS_PATH, { method: 'HEAD', cache: 'no-cache' }),
+      fetch(TINYASR_WASM_BIN_PATH, { method: 'HEAD', cache: 'no-cache' }),
+    ]);
+    if (!jsRes.ok || !wasmRes.ok) return false;
+    const jsType = (jsRes.headers.get('content-type') || '').toLowerCase();
+    const wasmType = (wasmRes.headers.get('content-type') || '').toLowerCase();
+    if (jsType.includes('text/html') || wasmType.includes('text/html')) return false;
+    return true;
   } catch {
     return false;
   }
@@ -282,4 +289,254 @@ export async function transcribeWithLocalTinyAsr(
       [pcm16k.buffer]
     );
   });
+}
+
+export interface LiveTinyAsrUpdate {
+  committedText: string;
+  openText: string;
+  tailText: string;
+  fullText: string;
+}
+
+export interface LiveTinyAsrController {
+  stop: () => Promise<LiveTinyAsrUpdate>;
+  cancel: () => void;
+}
+
+function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
+  if (inputRate === 16000) return input.slice();
+  const ratio = inputRate / 16000;
+  const outLen = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(outLen);
+  let pos = 0;
+  for (let i = 0; i < outLen; i++) {
+    const nextPos = Math.min(input.length, Math.round((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = pos; j < nextPos; j++) {
+      sum += input[j];
+      count++;
+    }
+    out[i] = count > 0 ? sum / count : 0;
+    pos = nextPos;
+  }
+  return out;
+}
+
+/**
+ * Starts a Telegram-style real-time local streaming session using official TinyASR WASM.
+ * Audio stays 100% on-device; only transcribed text is ever sent to AI.
+ */
+export async function startLiveTinyAsrSession(callbacks: {
+  onReady?: () => void;
+  onUpdate: (update: LiveTinyAsrUpdate) => void;
+  onError: (errMsg: string) => void;
+}): Promise<LiveTinyAsrController> {
+  const stats = await getTinyAsrCacheStats();
+  if (!stats.hasModel || !stats.hasVad) {
+    throw new Error('مدل آفلاین فارسی (Shenava-Rizeh-v1.6) هنوز دانلود نشده است.');
+  }
+  if (!stats.hasWasmRuntime) {
+    throw new Error('فایل‌های tinyasr.js و tinyasr.wasm در مسیر public/tinyasr/ در دسترس نیستند.');
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+
+  const workerCode = `
+    let session = null;
+    self.onmessage = async (e) => {
+      const msg = e.data || {};
+      try {
+        if (msg.type === 'init') {
+          const mod = await import(msg.jsUrl);
+          const cache = await caches.open('${TINYASR_CACHE_NAME}');
+          const [modelRes, vadRes] = await Promise.all([cache.match(msg.modelUrl), cache.match(msg.vadUrl)]);
+          if (!modelRes || !vadRes) throw new Error('Model files missing in Cache API');
+          const modelBuf = new Uint8Array(await modelRes.arrayBuffer());
+          const vadBuf = new Uint8Array(await vadRes.arrayBuffer());
+          if (typeof mod.default === 'function') await mod.default(msg.wasmUrl);
+          if (typeof mod.createLiveSession !== 'function') {
+            throw new Error('TinyASR wrapper does not export createLiveSession()');
+          }
+          session = await mod.createLiveSession(modelBuf, vadBuf, 'fa', (snap) => {
+            self.postMessage({ type: 'update', snap });
+          });
+          self.postMessage({ type: 'ready' });
+        } else if (msg.type === 'push' && session) {
+          session.push(msg.pcm);
+        } else if (msg.type === 'finish') {
+          const snap = session ? session.finish() : { committedText: '', openText: '', tailText: '', fullText: '' };
+          session = null;
+          self.postMessage({ type: 'finished', snap });
+        }
+      } catch (err) {
+        self.postMessage({ type: 'error', error: String(err && err.message ? err.message : err) });
+      }
+    };
+  `;
+
+  const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
+  const workerUrl = URL.createObjectURL(workerBlob);
+  const worker = new Worker(workerUrl, { type: 'module' });
+
+  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  // Ensure context is resumed (Chrome Windows & mobile Safari requirement)
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume().catch(() => {});
+  }
+
+  const source = audioCtx.createMediaStreamSource(stream);
+  // ScriptProcessorNode works reliably across Chrome Windows, Android & iOS Safari without external worklet files
+  const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  // Zero-gain node prevents mic echo while keeping ScriptProcessor actively running
+  const silentGain = audioCtx.createGain();
+  silentGain.gain.value = 0;
+
+  let isStopped = false;
+  let isWorkerReady = false;
+  const preReadyChunks: Float32Array[] = [];
+  let pcmAccum: Float32Array[] = [];
+  let pcmAccumLen = 0;
+  let lastSnap: LiveTinyAsrUpdate = { committedText: '', openText: '', tailText: '', fullText: '' };
+  let finishResolver: ((snap: LiveTinyAsrUpdate) => void) | null = null;
+
+  const flushAccumToWorker = () => {
+    if (pcmAccumLen === 0) return;
+    const merged = new Float32Array(pcmAccumLen);
+    let offset = 0;
+    for (const c of pcmAccum) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    pcmAccum = [];
+    pcmAccumLen = 0;
+
+    if (!isWorkerReady) {
+      preReadyChunks.push(merged);
+      return;
+    }
+    worker.postMessage({ type: 'push', pcm: merged }, [merged.buffer]);
+  };
+
+  processor.onaudioprocess = (ev) => {
+    if (isStopped) return;
+    const ch = ev.inputBuffer.getChannelData(0);
+    const down = downsampleTo16k(ch, audioCtx.sampleRate);
+    pcmAccum.push(down);
+    pcmAccumLen += down.length;
+    // Send ~300ms chunks (4800 samples at 16 kHz) for crisp Telegram-style live updates
+    if (pcmAccumLen >= 4800) {
+      flushAccumToWorker();
+    }
+  };
+
+  const cleanupResources = () => {
+    try {
+      processor.onaudioprocess = null;
+      source.disconnect();
+      processor.disconnect();
+      silentGain.disconnect();
+    } catch {
+      // ignore
+    }
+    stream.getTracks().forEach((tr) => tr.stop());
+    void audioCtx.close().catch(() => {});
+    worker.terminate();
+    URL.revokeObjectURL(workerUrl);
+  };
+
+  worker.onmessage = (ev) => {
+    const msg = ev.data || {};
+    if (msg.type === 'ready') {
+      isWorkerReady = true;
+      for (const c of preReadyChunks) {
+        worker.postMessage({ type: 'push', pcm: c }, [c.buffer]);
+      }
+      preReadyChunks.length = 0;
+      callbacks.onReady?.();
+    } else if (msg.type === 'update' && msg.snap) {
+      lastSnap = msg.snap;
+      callbacks.onUpdate(msg.snap);
+    } else if (msg.type === 'finished') {
+      const snap = msg.snap || lastSnap;
+      lastSnap = snap;
+      callbacks.onUpdate(snap);
+      cleanupResources();
+      finishResolver?.(snap);
+      finishResolver = null;
+    } else if (msg.type === 'error') {
+      const errMsg = msg.error || 'خطا در اجرای لایو TinyASR.';
+      callbacks.onError(errMsg);
+      if (finishResolver) {
+        cleanupResources();
+        finishResolver(lastSnap);
+        finishResolver = null;
+      }
+    }
+  };
+
+  worker.onerror = (ev) => {
+    callbacks.onError(ev.message || 'خطا در Web Worker موتور TinyASR.');
+    if (finishResolver) {
+      cleanupResources();
+      finishResolver(lastSnap);
+      finishResolver = null;
+    }
+  };
+
+  source.connect(processor);
+  processor.connect(silentGain);
+  silentGain.connect(audioCtx.destination);
+
+  worker.postMessage({
+    type: 'init',
+    jsUrl: new URL(TINYASR_WASM_JS_PATH, window.location.href).href,
+    wasmUrl: new URL(TINYASR_WASM_BIN_PATH, window.location.href).href,
+    modelUrl: TINYASR_OFFICIAL_MODEL_FILES[0].url,
+    vadUrl: TINYASR_OFFICIAL_MODEL_FILES[1].url,
+  });
+
+  return {
+    stop: () => {
+      if (isStopped) return Promise.resolve(lastSnap);
+      isStopped = true;
+      flushAccumToWorker();
+      stream.getTracks().forEach((tr) => tr.stop());
+      return new Promise<LiveTinyAsrUpdate>((resolve) => {
+        finishResolver = resolve;
+        const timeout = window.setTimeout(() => {
+          if (finishResolver) {
+            cleanupResources();
+            finishResolver(lastSnap);
+            finishResolver = null;
+          }
+        }, 10000);
+        const origResolve = finishResolver;
+        finishResolver = (snap) => {
+          window.clearTimeout(timeout);
+          origResolve(snap);
+        };
+        if (isWorkerReady) {
+          worker.postMessage({ type: 'finish' });
+        } else {
+          window.clearTimeout(timeout);
+          cleanupResources();
+          resolve(lastSnap);
+          finishResolver = null;
+        }
+      });
+    },
+    cancel: () => {
+      isStopped = true;
+      cleanupResources();
+    },
+  };
 }

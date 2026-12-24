@@ -18,6 +18,7 @@ import {
   mergeSnapshots,
   enqueueSync,
   clearSyncQueues,
+  subscribePendingSyncCount,
   type PulledCloudResult,
 } from './lib/syncQueue';
 import { useAppStore, runWithoutCloudSync, DEFAULT_WORK_DOMAINS, DEFAULT_DOMAIN_WRAPPERS } from './store';
@@ -74,6 +75,8 @@ interface AuthState {
   signOut: () => Promise<void>;
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   pushLocalBackupToCloud: () => Promise<boolean>;
+  forcePushLocalToCloud: () => Promise<{ ok: boolean; message: string }>;
+  forcePullCloudToLocal: () => Promise<{ ok: boolean; message: string }>;
   clearOfflineCacheAndRefetch: () => Promise<{ ok: boolean; message: string }>;
   updateDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
   refreshOnlineStatus: () => void;
@@ -413,27 +416,93 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   pushLocalBackupToCloud: async () => {
+    const res = await get().forcePushLocalToCloud();
+    return res.ok;
+  },
+
+  forcePushLocalToCloud: async () => {
     const prof = get().profile;
-    if (!prof || !navigator.onLine) return false;
+    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است؛ امکان ارسال اجباری وجود ندارد.' };
     const st = useAppStore.getState();
     set({ isSyncing: true });
     try {
-      const ok = await pushFullSnapshotToCloud(prof.id, {
-        categories: st.categories,
-        workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
-        domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
-        weeklyRoutines: st.weeklyRoutines,
-        savedFilters: st.savedFilters,
-        annualProjects: st.annualProjects,
-        annualStartDate: st.annualStartDate,
-        selectedYear: st.selectedYear || 1405,
-        isEffectiveTimeMode: st.isEffectiveTimeMode,
-        plannerColorMode: st.plannerColorMode,
-        tasks: st.tasks,
-        dayPlans: st.dayPlans,
-        segments: st.segments || [],
+      const res = await pushFullSnapshotToCloud(
+        prof.id,
+        {
+          categories: st.categories,
+          workDomains: st.workDomains || DEFAULT_WORK_DOMAINS,
+          domainWrappers: st.domainWrappers || DEFAULT_DOMAIN_WRAPPERS,
+          weeklyRoutines: st.weeklyRoutines,
+          savedFilters: st.savedFilters,
+          annualProjects: st.annualProjects,
+          annualStartDate: st.annualStartDate,
+          selectedYear: st.selectedYear || 1405,
+          isEffectiveTimeMode: st.isEffectiveTimeMode,
+          plannerColorMode: st.plannerColorMode,
+          tasks: st.tasks,
+          dayPlans: st.dayPlans,
+          segments: st.segments || [],
+        },
+        { forceFreshTimestamps: true, markMissingAsDeleted: true }
+      );
+      if (!res.ok) {
+        return { ok: false, message: `خطا در ارسال کامل به سرور: ${res.error || 'نامشخص'}` };
+      }
+      // Stamp the pushed timestamp onto local records so future merges stay consistent
+      if (res.pushedIso) {
+        const ts = res.pushedIso;
+        runWithoutCloudSync(() => {
+          useAppStore.setState((cur) => {
+            const nextDays: typeof cur.dayPlans = {};
+            Object.entries(cur.dayPlans || {}).forEach(([d, p]) => {
+              nextDays[d] = { ...p, updatedAt: ts };
+            });
+            return {
+              tasks: cur.tasks.map((t) => ({ ...t, updatedAt: ts })),
+              dayPlans: nextDays,
+              segments: (cur.segments || []).map((s) => ({ ...s, updatedAt: ts })),
+            };
+          });
+        });
+      }
+      touchLastActive();
+      return { ok: true, message: 'نسخه همین دستگاه به‌عنوان آخرین نسخه در ابر ثبت شد.' };
+    } finally {
+      set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
+    }
+  },
+
+  forcePullCloudToLocal: async () => {
+    const prof = get().profile;
+    if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
+    if (!navigator.onLine) return { ok: false, message: 'اینترنت قطع است.' };
+    set({ isSyncing: true });
+    try {
+      const cloud = await pullFullSnapshotFromCloud(prof.id);
+      if (!cloud) return { ok: false, message: 'خطا در دریافت اطلاعات از سرور.' };
+      if (cloud.empty) return { ok: false, message: 'هیچ داده‌ای روی سرور ذخیره نشده است.' };
+      const cloudData = cloud as PulledCloudResult;
+      await clearSyncQueues();
+      runWithoutCloudSync(() => {
+        useAppStore.setState({
+          categories: cloudData.categories,
+          workDomains: cloudData.workDomains.length > 0 ? cloudData.workDomains : DEFAULT_WORK_DOMAINS,
+          domainWrappers: cloudData.domainWrappers.length > 0 ? cloudData.domainWrappers : DEFAULT_DOMAIN_WRAPPERS,
+          weeklyRoutines: cloudData.weeklyRoutines,
+          savedFilters: cloudData.savedFilters,
+          annualProjects: cloudData.annualProjects,
+          annualStartDate: cloudData.annualStartDate,
+          selectedYear: cloudData.selectedYear,
+          isEffectiveTimeMode: cloudData.isEffectiveTimeMode,
+          plannerColorMode: cloudData.plannerColorMode,
+          tasks: cloudData.tasks,
+          dayPlans: cloudData.dayPlans,
+          segments: cloudData.segments,
+        });
       });
-      return ok;
+      touchLastActive();
+      return { ok: true, message: 'نسخه ابری جایگزین اطلاعات این دستگاه شد.' };
     } finally {
       set({ isSyncing: false, pendingSyncCount: getPendingSyncCount() });
     }
@@ -450,26 +519,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isSyncing: true });
     try {
       // 1. Flush pending Payesh & Finance offline changes first
-      await Promise.all([flushSyncQueue(), flushFinanceQueue()]);
+      const [flushRes] = await Promise.all([flushSyncQueue(), flushFinanceQueue()]);
 
-      // 2. Pull cloud snapshot with updated_at metadata
+      // 2. Pull cloud snapshot with updated_at metadata & tombstones
       const cloud = await pullFullSnapshotFromCloud(prof.id);
       if (!cloud) {
-        return { ok: false, message: 'خطا در ارتباط با سرور.' };
+        return {
+          ok: false,
+          message: flushRes.lastError
+            ? `خطا در ارتباط با سرور: ${flushRes.lastError}`
+            : 'خطا در ارتباط با سرور.',
+        };
       }
 
       const st = useAppStore.getState();
 
       if (cloud.empty) {
         if (st.tasks.length > 0 || st.categories.length > 0 || Object.keys(st.dayPlans).length > 0) {
-          await get().pushLocalBackupToCloud();
+          const pushed = await get().forcePushLocalToCloud();
+          return pushed;
         }
         return { ok: true, message: 'داده‌های دستگاه با حساب ابری همگام شد.' };
       }
 
       const cloudData = cloud as PulledCloudResult;
 
-      // 3. True two-way record-level merge (prevents one device wiping another!)
+      // 3. True two-way record-level merge (prevents one device wiping another & propagates deletes!)
       const { merged, tasksToPush, daysToPush, segmentsToPush, stats } = mergeSnapshots(
         {
           categories: st.categories,
@@ -509,15 +584,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
 
       // 5. Push ONLY locally newer / cloud-missing records back up
+      let pushError: string | undefined = flushRes.lastError;
       if (tasksToPush.length > 0 || daysToPush.length > 0 || segmentsToPush.length > 0) {
         tasksToPush.forEach((t) => enqueueSync({ type: 'task_upsert', id: t.id, data: t }));
         daysToPush.forEach((d) => enqueueSync({ type: 'day_upsert', date: d.date, data: d.data }));
         segmentsToPush.forEach((s) => enqueueSync({ type: 'segment_upsert', id: s.id, data: s }));
-        await flushSyncQueue();
+        const postFlush = await flushSyncQueue();
+        if (!postFlush.ok) pushError = postFlush.lastError;
       }
 
       touchLastActive();
       set({ status: 'authenticated', pendingSyncCount: getPendingSyncCount() });
+      if (pushError) {
+        return { ok: false, message: `بخشی از تغییرات ارسال نشد: ${pushError}` };
+      }
       const msg =
         stats.pushedLocalTasks > 0 || stats.pushedLocalDays > 0
           ? `ادغام دوطرفه انجام شد (${stats.pushedLocalTasks} تسک و ${stats.pushedLocalDays} روز محلی حفظ و ارسال شد).`
@@ -589,3 +669,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return { ok: true };
   },
 }));
+
+// Keep pendingSyncCount reactive whenever queue changes in IndexedDB
+if (typeof window !== 'undefined') {
+  subscribePendingSyncCount((count) => {
+    useAuthStore.setState({ pendingSyncCount: count });
+  });
+}

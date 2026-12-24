@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, User, LogIn, UserPlus, WifiOff, Cloud, LogOut, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { X, Mail, Lock, User, LogIn, UserPlus, WifiOff, Cloud, LogOut, RefreshCw, CheckCircle2, Upload, Download } from 'lucide-react';
 import { useAuthStore } from '../authStore';
 import { useFinanceStore } from '../financeStore';
 import { isSupabaseConfigured } from '../lib/config';
@@ -19,6 +19,8 @@ export function AuthGateModal() {
     signUp,
     signOut,
     syncNow,
+    forcePushLocalToCloud,
+    forcePullCloudToLocal,
     updateDisplayName,
   } = useAuthStore();
 
@@ -31,7 +33,8 @@ export function AuthGateModal() {
   const [displayName, setDisplayName] = useState('');
   const [editName, setEditName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmOverride, setConfirmOverride] = useState<'push' | 'pull' | null>(null);
 
   if (!authModalOpen) return null;
 
@@ -60,9 +63,25 @@ export function AuthGateModal() {
 
   const handleManualSync = async () => {
     setFeedback(null);
+    setConfirmOverride(null);
     const res = await syncNow();
     await loadFinance();
-    setFeedback(res.message);
+    setFeedback({ ok: res.ok, text: res.message });
+  };
+
+  const handleForcePush = async () => {
+    setFeedback(null);
+    setConfirmOverride(null);
+    const res = await forcePushLocalToCloud();
+    setFeedback({ ok: res.ok, text: res.message });
+  };
+
+  const handleForcePull = async () => {
+    setFeedback(null);
+    setConfirmOverride(null);
+    const res = await forcePullCloudToLocal();
+    await loadFinance();
+    setFeedback({ ok: res.ok, text: res.message });
   };
 
   return (
@@ -155,9 +174,9 @@ export function AuthGateModal() {
                     const res = await updateDisplayName(editName);
                     if (res.ok) {
                       setEditName('');
-                      setFeedback('نام نمایشی ذخیره شد.');
+                      setFeedback({ ok: true, text: 'نام نمایشی ذخیره شد.' });
                     } else {
-                      setFeedback(res.error || 'خطا در ذخیره');
+                      setFeedback({ ok: false, text: res.error || 'خطا در ذخیره' });
                     }
                   }}
                   className="px-3 py-2 bg-slate-900 dark:bg-indigo-600 text-white rounded-xl text-xs font-bold hover:opacity-90 shrink-0"
@@ -167,8 +186,15 @@ export function AuthGateModal() {
               </div>
 
               {feedback && (
-                <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
-                  {feedback}
+                <div
+                  className={cn(
+                    'text-[11px] border rounded-lg px-3 py-2 leading-relaxed',
+                    feedback.ok
+                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                      : 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
+                  )}
+                >
+                  {feedback.text}
                 </div>
               )}
 
@@ -180,7 +206,7 @@ export function AuthGateModal() {
                   className="flex-1 flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2.5 rounded-xl text-xs font-bold transition-colors"
                 >
                   <RefreshCw className={cn('w-3.5 h-3.5', isSyncing && 'animate-spin')} />
-                  <span>{isSyncing ? 'در حال همگام‌سازی...' : 'همگام‌سازی الان'}</span>
+                  <span>{isSyncing ? 'در حال همگام‌سازی...' : 'همگام‌سازی دوطرفه'}</span>
                 </button>
                 <button
                   type="button"
@@ -193,6 +219,61 @@ export function AuthGateModal() {
                   <LogOut className="w-3.5 h-3.5" />
                   <span>خروج</span>
                 </button>
+              </div>
+
+              {/* Explicit conflict override controls */}
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
+                <div className="text-[10px] font-bold text-slate-500">حل دستی اختلاف بین دستگاه‌ها:</div>
+                {confirmOverride ? (
+                  <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-2.5 space-y-2 text-[11px]">
+                    <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
+                      {confirmOverride === 'push'
+                        ? 'مطمئنید؟ داده‌های فعلی همین دستگاه (همراه با حذف‌ها و برنامه اجرا) به‌عنوان آخرین نسخه روی سرور ثبت می‌شوند.'
+                        : 'مطمئنید؟ تغییرات ارسال‌نشده این دستگاه پاک و آخرین نسخه سرور جایگزین می‌شود.'}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={isSyncing}
+                        onClick={confirmOverride === 'push' ? handleForcePush : handleForcePull}
+                        className={cn(
+                          'flex-1 py-1.5 rounded-lg text-white font-bold',
+                          confirmOverride === 'push' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-rose-600 hover:bg-rose-700'
+                        )}
+                      >
+                        تایید و اجرا
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmOverride(null)}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                      >
+                        انصراف
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isSyncing || !isOnline}
+                      onClick={() => setConfirmOverride('push')}
+                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-[10px] font-bold hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <Upload className="w-3 h-3 shrink-0" />
+                      <span>این دستگاه = نسخه آخر</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncing || !isOnline}
+                      onClick={() => setConfirmOverride('pull')}
+                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10px] font-bold hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3 shrink-0" />
+                      <span>جایگزینی از ابر</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ) : (

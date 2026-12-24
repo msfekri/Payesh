@@ -27,8 +27,8 @@ import { persianSimilarity } from '../lib/pruneUtils';
 import {
   getTinyAsrCacheStats,
   downloadTinyAsrModels,
-  decodeAudioBlobTo16kMonoPcm,
-  transcribeWithLocalTinyAsr,
+  startLiveTinyAsrSession,
+  LiveTinyAsrController,
   TinyAsrCacheStats,
 } from '../lib/tinyAsrEngine';
 import { cn, formatJalaali, toPersianDigits } from '../lib/utils';
@@ -203,13 +203,33 @@ export function VoiceAssistantModal({ isOpen, onClose }: VoiceAssistantModalProp
   const [checkedExecSlots, setCheckedExecSlots] = useState<Set<number>>(new Set());
   const [checkedExp, setCheckedExp] = useState<Set<number>>(new Set());
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const [liveCommitted, setLiveCommitted] = useState('');
+  const [livePartial, setLivePartial] = useState('');
+  const [tinyLoadingModel, setTinyLoadingModel] = useState(false);
+
+  const liveTinyCtrlRef = useRef<LiveTinyAsrController | null>(null);
+  const baseTextBeforeVoiceRef = useRef('');
   const speechRecRef = useRef<any>(null);
+  const speechFinalRef = useRef('');
+  const speechInterimRef = useRef('');
 
   useEffect(() => {
     if (isOpen) {
       void getTinyAsrCacheStats().then(setTinyStats);
+    } else {
+      liveTinyCtrlRef.current?.cancel();
+      liveTinyCtrlRef.current = null;
+      try {
+        speechRecRef.current?.abort();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      setIsRecordingLocal(false);
+      setIsLiveSpeech(false);
+      setLiveCommitted('');
+      setLivePartial('');
+      setTinyLoadingModel(false);
     }
   }, [isOpen]);
 
@@ -283,12 +303,39 @@ export function VoiceAssistantModal({ isOpen, onClose }: VoiceAssistantModalProp
     }
   };
 
-  // Offline local-only recording -> 16kHz Mono PCM -> TinyASR WASM Worker -> TEXT ONLY
+  const mergeWithBase = (base: string, addition: string) => {
+    const b = base.trim();
+    const a = addition.trim();
+    if (!b) return a;
+    if (!a) return b;
+    return `${b} ${a}`;
+  };
+
+  // Telegram-style LIVE offline streaming -> TinyASR WASM Session Worker -> TEXT ONLY
   const handleToggleOfflineTinyAsr = async () => {
-    if (isRecordingLocal) {
-      mediaRecorderRef.current?.stop();
-      setIsRecordingLocal(false);
+    if (isRecordingLocal && liveTinyCtrlRef.current) {
+      setIsProcessing(true);
+      setCurrentStageLabel('تکمیل نهایی متن روی دستگاه (TinyASR)...');
+      try {
+        const ctrl = liveTinyCtrlRef.current;
+        liveTinyCtrlRef.current = null;
+        const finalSnap = await ctrl.stop();
+        const combined = mergeWithBase(baseTextBeforeVoiceRef.current, finalSnap.fullText || finalSnap.committedText);
+        if (combined) setText(combined);
+      } finally {
+        setIsRecordingLocal(false);
+        setTinyLoadingModel(false);
+        setLiveCommitted('');
+        setLivePartial('');
+        setIsProcessing(false);
+        setCurrentStageLabel(null);
+      }
       return;
+    }
+
+    // Stop live browser mic if running
+    if (isLiveSpeech) {
+      speechRecRef.current?.stop();
     }
 
     setDetailedError(null);
@@ -298,119 +345,180 @@ export function VoiceAssistantModal({ isOpen, onClose }: VoiceAssistantModalProp
       setDetailedError({
         stage: 'transcription',
         errorType: 'MODEL_NOT_CACHED',
-        message: 'مدل آفلاین فارسی (Shenava-Rizeh-v1.6) هنوز دانلود نشده است. ابتدا دکمه «دانلود مدل فارسی» را بزنید یا از میکروفون زنده مرورگر استفاده کنید.',
+        message: 'مدل آفلاین فارسی (Shenava-Rizeh-v1.6) هنوز دانلود نشده است. ابتدا دکمه «دانلود» پایین را بزنید یا از میکروفون زنده مرورگر استفاده کنید.',
         retries: 0,
       });
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/mp4')
-        ? 'audio/mp4'
-        : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        setIsProcessing(true);
-        setCurrentStageLabel('تبدیل صدا به فرمت 16kHz Mono روی دستگاه...');
-        try {
-          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-          const pcm = await decodeAudioBlobTo16kMonoPcm(blob);
-          setCurrentStageLabel('تبدیل آفلاین گفتار به متن فارسی (TinyASR)...');
-          const res = await transcribeWithLocalTinyAsr(pcm);
-          if (!res.ok) {
-            setDetailedError({
-              stage: 'transcription',
-              errorType: 'TINYASR_RUNTIME',
-              message: res.error || 'خطا در اجرای موتور آفلاین TinyASR.',
-              retries: 0,
-            });
-          } else if (res.text) {
-            setText((prev) => (prev ? `${prev} ${res.text}` : res.text || ''));
-          }
-        } catch (err) {
-          setDetailedError({
-            stage: 'transcription',
-            errorType: 'AUDIO_DECODE',
-            message: 'خطا در رمزگشایی صوت روی دستگاه.',
-            detail: String((err as Error)?.message || err),
-            retries: 0,
-          });
-        } finally {
-          setIsProcessing(false);
-          setCurrentStageLabel(null);
-        }
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setIsRecordingLocal(true);
-    } catch (err) {
+    if (!tinyStats?.hasWasmRuntime) {
       setDetailedError({
         stage: 'transcription',
-        errorType: 'MIC_PERMISSION',
-        message: 'دسترسی به میکروفون داده نشد یا مرورگر از ضبط صدا پشتیبانی نمی‌کند.',
+        errorType: 'WASM_RUNTIME_MISSING',
+        message: 'فایل‌های tinyasr.js و tinyasr.wasm در مسیر public/tinyasr/ بارگذاری نشده‌اند. صفحه را یک‌بار رفرش سخت (Ctrl+Shift+R) کنید یا از میکروفون زنده استفاده کنید.',
+        retries: 0,
+      });
+      return;
+    }
+
+    baseTextBeforeVoiceRef.current = text;
+    setLiveCommitted('');
+    setLivePartial('');
+    setTinyLoadingModel(true);
+    setIsRecordingLocal(true);
+
+    try {
+      const ctrl = await startLiveTinyAsrSession({
+        onReady: () => {
+          setTinyLoadingModel(false);
+        },
+        onUpdate: (snap) => {
+          setLiveCommitted(snap.committedText);
+          setLivePartial([snap.openText, snap.tailText].filter(Boolean).join(' '));
+          const combined = mergeWithBase(baseTextBeforeVoiceRef.current, snap.fullText);
+          if (combined) setText(combined);
+        },
+        onError: (errMsg) => {
+          setTinyLoadingModel(false);
+          setIsRecordingLocal(false);
+          liveTinyCtrlRef.current?.cancel();
+          liveTinyCtrlRef.current = null;
+          setDetailedError({
+            stage: 'transcription',
+            errorType: 'TINYASR_LIVE_ERROR',
+            message: errMsg,
+            retries: 0,
+          });
+        },
+      });
+      liveTinyCtrlRef.current = ctrl;
+    } catch (err) {
+      setTinyLoadingModel(false);
+      setIsRecordingLocal(false);
+      setDetailedError({
+        stage: 'transcription',
+        errorType: 'MIC_OR_WASM_INIT',
+        message: 'راه‌اندازی ضبط زنده آفلاین (TinyASR) ناموفق بود.',
         detail: String((err as Error)?.message || err),
         retries: 0,
       });
     }
   };
 
+  // Chrome Windows / Android live SpeechRecognition (fixes lost interim text on stop!)
   const handleToggleLiveSpeech = () => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
       setDetailedError({
         stage: 'transcription',
         errorType: 'UNSUPPORTED_BROWSER',
-        message: 'میکروفون زنده در این مرورگر پشتیبانی نمی‌شود. می‌توانید متن را تایپ/پیست کنید یا از TinyASR استفاده کنید.',
+        message: 'میکروفون زنده در این مرورگر پشتیبانی نمی‌شود. می‌توانید از دکمه TinyASR یا تایپ متنی استفاده کنید.',
         retries: 0,
       });
       return;
     }
 
     if (isLiveSpeech) {
-      speechRecRef.current?.stop();
+      const captured = mergeWithBase(speechFinalRef.current, speechInterimRef.current);
+      if (captured) {
+        setText(mergeWithBase(baseTextBeforeVoiceRef.current, captured));
+      }
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
       setIsLiveSpeech(false);
+      setLiveCommitted('');
+      setLivePartial('');
       return;
     }
 
+    if (isRecordingLocal && liveTinyCtrlRef.current) {
+      liveTinyCtrlRef.current.cancel();
+      liveTinyCtrlRef.current = null;
+      setIsRecordingLocal(false);
+      setTinyLoadingModel(false);
+    }
+
     setDetailedError(null);
+    setApplyReport(null);
+    baseTextBeforeVoiceRef.current = text;
+    speechFinalRef.current = '';
+    speechInterimRef.current = '';
+    setLiveCommitted('');
+    setLivePartial('');
+
     const rec = new SpeechRec();
     rec.lang = 'fa-IR';
-    rec.interimResults = false;
+    rec.interimResults = true;
     rec.continuous = true;
+    rec.maxAlternatives = 1;
+
     rec.onresult = (event: any) => {
-      let chunk = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          chunk += event.results[i][0].transcript + ' ';
+      let finals = '';
+      let interims = '';
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = (res?.[0]?.transcript || '').trim();
+        if (!transcript) continue;
+        if (res.isFinal) {
+          finals += transcript + ' ';
+        } else {
+          interims += transcript + ' ';
         }
       }
-      if (chunk.trim()) {
-        setText((prev) => (prev ? `${prev} ${chunk.trim()}` : chunk.trim()));
-      }
+      speechFinalRef.current = finals.trim();
+      speechInterimRef.current = interims.trim();
+      setLiveCommitted(speechFinalRef.current);
+      setLivePartial(speechInterimRef.current);
+      const liveFull = mergeWithBase(speechFinalRef.current, speechInterimRef.current);
+      setText(mergeWithBase(baseTextBeforeVoiceRef.current, liveFull));
     };
+
     rec.onerror = (ev: any) => {
+      const errCode = String(ev?.error || '');
+      if (errCode === 'no-speech' || errCode === 'aborted') return;
+      const persianHints: Record<string, string> = {
+        network: 'کروم برای تشخیص زنده به سرویس گوگل دسترسی نداشت (فیلترشکن یا اینترنت را بررسی کنید، یا از دکمه آفلاین TinyASR استفاده کنید).',
+        'not-allowed': 'دسترسی به میکروفون در مرورگر مسدود شده است (آیکون قفل کنار آدرس سایت را بزنید).',
+        'service-not-allowed': 'سرویس تشخیص گفتار مرورگر مجاز نیست؛ از دکمه آفلاین TinyASR استفاده کنید.',
+        'audio-capture': 'هیچ میکروفونی روی دستگاه پیدا نشد یا در برنامه دیگری مشغول است.',
+      };
       setIsLiveSpeech(false);
-      if (ev?.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
-        setDetailedError({
-          stage: 'transcription',
-          errorType: String(ev.error).toUpperCase(),
-          message: `خطا در میکروفون زنده مرورگر: ${ev.error}`,
-          retries: 0,
-        });
-      }
+      setDetailedError({
+        stage: 'transcription',
+        errorType: errCode.toUpperCase() || 'SPEECH_ERROR',
+        message: persianHints[errCode] || `خطا در میکروفون زنده مرورگر: ${errCode}`,
+        retries: 0,
+      });
     };
-    rec.onend = () => setIsLiveSpeech(false);
+
+    rec.onend = () => {
+      // Always flush any remaining interim words so nothing spoken is lost!
+      const captured = mergeWithBase(speechFinalRef.current, speechInterimRef.current);
+      if (captured) {
+        setText(mergeWithBase(baseTextBeforeVoiceRef.current, captured));
+      }
+      setIsLiveSpeech(false);
+      setLiveCommitted('');
+      setLivePartial('');
+    };
+
     speechRecRef.current = rec;
-    rec.start();
-    setIsLiveSpeech(true);
+    try {
+      rec.start();
+      setIsLiveSpeech(true);
+    } catch (err) {
+      setIsLiveSpeech(false);
+      setDetailedError({
+        stage: 'transcription',
+        errorType: 'SPEECH_START_FAILED',
+        message: 'شروع میکروفون زنده ناموفق بود.',
+        detail: String((err as Error)?.message || err),
+        retries: 0,
+      });
+    }
   };
 
   // Text-only analysis with smart task matching, 29-day calendar, and transparent retry reporting
@@ -857,6 +965,37 @@ export function VoiceAssistantModal({ isOpen, onClose }: VoiceAssistantModalProp
                 <Download className="w-3 h-3" />
                 <span>دانلود</span>
               </button>
+            </div>
+          )}
+
+          {/* Telegram-style live streaming transcript ribbon */}
+          {(isRecordingLocal || isLiveSpeech) && (
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 px-3 py-2.5 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                <span>
+                  {tinyLoadingModel
+                    ? 'در حال بارگذاری مدل آفلاین روی دستگاه (می‌توانید همین الان صحبت کنید)...'
+                    : isRecordingLocal
+                    ? 'پخش زنده آفلاین TinyASR — کلمات در حال اصلاح هم‌زمان:'
+                    : 'پخش زنده میکروفون مرورگر (fa-IR):'}
+                </span>
+              </div>
+              <div className="leading-relaxed min-h-[1.4rem]">
+                {liveCommitted || livePartial ? (
+                  <>
+                    <span className="text-slate-900 dark:text-white font-medium">{liveCommitted}</span>
+                    {livePartial && (
+                      <span className="text-indigo-600/80 dark:text-indigo-300/80 italic">
+                        {liveCommitted ? ' ' : ''}
+                        {livePartial}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-slate-400 text-[11px]">در حال گوش دادن... صحبت کنید.</span>
+                )}
+              </div>
             </div>
           )}
 

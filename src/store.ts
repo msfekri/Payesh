@@ -476,23 +476,29 @@ export const useAppStore = create<AppState>()(
         tasks: state.tasks.map(t => t.categoryId === id ? { ...t, categoryId: null } : t)
       })),
 
-      addTask: (taskData) => set((state) => ({
-        undoHistory: pushHistory(state),
-        tasks: [
-          ...state.tasks,
-          {
-            ...taskData,
-            id: crypto.randomUUID(),
-            createdAt: new Date().toISOString(),
-            isArchived: false
-          }
-        ]
-      })),
+      addTask: (taskData) => set((state) => {
+        const nowIso = new Date().toISOString();
+        return {
+          undoHistory: pushHistory(state),
+          tasks: [
+            ...state.tasks,
+            {
+              ...taskData,
+              id: crypto.randomUUID(),
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              isArchived: false
+            }
+          ]
+        };
+      }),
       
-      updateTask: (id, updates) => set((state) => ({
-        undoHistory: pushHistory(state),
-        tasks: state.tasks.map(t => {
-          if (t.id === id) return { ...t, ...updates };
+      updateTask: (id, updates) => set((state) => {
+        const nowIso = new Date().toISOString();
+        return {
+          undoHistory: pushHistory(state),
+          tasks: state.tasks.map(t => {
+            if (t.id === id) return { ...t, ...updates, updatedAt: nowIso };
           if (updates.isArchived !== undefined) {
              const isDescendant = (taskId, targetId) => {
                 let current = state.tasks.find(x => x.id === taskId);
@@ -505,12 +511,13 @@ export const useAppStore = create<AppState>()(
                 return false;
              };
              if (isDescendant(t.id, id)) {
-                return { ...t, isArchived: updates.isArchived };
+                return { ...t, isArchived: updates.isArchived, updatedAt: nowIso };
              }
           }
           return t;
         })
-      })),
+        };
+      }),
       
       deleteTask: (id) => set((state) => ({
         undoHistory: pushHistory(state),
@@ -623,7 +630,7 @@ export const useAppStore = create<AppState>()(
           undoHistory: history,
           dayPlans: {
             ...state.dayPlans,
-            [date]: { ...plan, sections: updatedSections }
+            [date]: { ...plan, sections: updatedSections, updatedAt: new Date().toISOString() }
           }
         };
       }),
@@ -662,7 +669,7 @@ export const useAppStore = create<AppState>()(
         return {
           dayPlans: {
             ...state.dayPlans,
-            [date]: { ...plan, sections: updatedSections }
+            [date]: { ...plan, sections: updatedSections, updatedAt: new Date().toISOString() }
           }
         };
       }),
@@ -695,7 +702,7 @@ export const useAppStore = create<AppState>()(
         return {
           dayPlans: {
             ...state.dayPlans,
-            [date]: { ...plan, sections: updatedSections }
+            [date]: { ...plan, sections: updatedSections, updatedAt: new Date().toISOString() }
           }
         };
       }),
@@ -1056,17 +1063,21 @@ export const useAppStore = create<AppState>()(
         return { dayPlans: newDayPlans, segments: newSegments };
       }),
       
-      addSegment: (segment) => set((state) => ({
-        undoHistory: pushHistory(state),
-        segments: [...(state.segments || []), {
-          ...segment,
-          id: `seg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          createdAt: new Date().toISOString()
-        }]
-      })),
+      addSegment: (segment) => set((state) => {
+        const nowIso = new Date().toISOString();
+        return {
+          undoHistory: pushHistory(state),
+          segments: [...(state.segments || []), {
+            ...segment,
+            id: `seg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          }]
+        };
+      }),
       updateSegment: (id, updates) => set((state) => ({
         undoHistory: pushHistory(state),
-        segments: (state.segments || []).map(s => s.id === id ? { ...s, ...updates } : s)
+        segments: (state.segments || []).map(s => s.id === id ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s)
       })),
       deleteSegment: (id) => set((state) => ({
         undoHistory: pushHistory(state),
@@ -1178,13 +1189,21 @@ useAppStore.subscribe((state, prev) => {
 
   const nowIso = new Date().toISOString();
 
+  // Track any record whose local updatedAt wasn't bumped by its action (e.g. routines, undo, drag/drop)
+  const taskStampUpdates = new Map<string, string>();
+  const dayStampUpdates = new Map<string, string>();
+  const segStampUpdates = new Map<string, string>();
+
   // Tasks diff
   if (state.tasks !== prev.tasks) {
     const prevMap = new Map(prev.tasks.map((t) => [t.id, t]));
     const nextMap = new Map(state.tasks.map((t) => [t.id, t]));
     nextMap.forEach((task, id) => {
-      if (prevMap.get(id) !== task) {
-        enqueueSync({ type: 'task_upsert', id, data: { ...task, updatedAt: nowIso } });
+      const prevTask = prevMap.get(id);
+      if (prevTask !== task) {
+        const stamped = !task.updatedAt || task.updatedAt === prevTask?.updatedAt ? nowIso : task.updatedAt;
+        if (stamped !== task.updatedAt) taskStampUpdates.set(id, stamped);
+        enqueueSync({ type: 'task_upsert', id, data: { ...task, updatedAt: stamped } });
       }
     });
     prevMap.forEach((_, id) => {
@@ -1198,8 +1217,12 @@ useAppStore.subscribe((state, prev) => {
   if (state.dayPlans !== prev.dayPlans) {
     const nextDates = Object.keys(state.dayPlans || {});
     for (const date of nextDates) {
-      if (state.dayPlans[date] !== prev.dayPlans[date]) {
-        enqueueSync({ type: 'day_upsert', date, data: { ...state.dayPlans[date], updatedAt: nowIso } });
+      const nextPlan = state.dayPlans[date];
+      const prevPlan = prev.dayPlans?.[date];
+      if (nextPlan !== prevPlan) {
+        const stamped = !nextPlan.updatedAt || nextPlan.updatedAt === prevPlan?.updatedAt ? nowIso : nextPlan.updatedAt;
+        if (stamped !== nextPlan.updatedAt) dayStampUpdates.set(date, stamped);
+        enqueueSync({ type: 'day_upsert', date, data: { ...nextPlan, updatedAt: stamped } });
       }
     }
   }
@@ -1209,14 +1232,46 @@ useAppStore.subscribe((state, prev) => {
     const prevMap = new Map((prev.segments || []).map((s) => [s.id, s]));
     const nextMap = new Map((state.segments || []).map((s) => [s.id, s]));
     nextMap.forEach((seg, id) => {
-      if (prevMap.get(id) !== seg) {
-        enqueueSync({ type: 'segment_upsert', id, data: { ...seg, updatedAt: nowIso } });
+      const prevSeg = prevMap.get(id);
+      if (prevSeg !== seg) {
+        const stamped = !seg.updatedAt || seg.updatedAt === prevSeg?.updatedAt ? nowIso : seg.updatedAt;
+        if (stamped !== seg.updatedAt) segStampUpdates.set(id, stamped);
+        enqueueSync({ type: 'segment_upsert', id, data: { ...seg, updatedAt: stamped } });
       }
     });
     prevMap.forEach((_, id) => {
       if (!nextMap.has(id)) {
         enqueueSync({ type: 'segment_delete', id });
       }
+    });
+  }
+
+  // Persist stamped updatedAt into local state so mergeSnapshots NEVER sees stale local timestamps
+  if (taskStampUpdates.size > 0 || dayStampUpdates.size > 0 || segStampUpdates.size > 0) {
+    runWithoutCloudSync(() => {
+      useAppStore.setState((cur) => {
+        const patch: Partial<AppState> = {};
+        if (taskStampUpdates.size > 0) {
+          patch.tasks = cur.tasks.map((t) => {
+            const ts = taskStampUpdates.get(t.id);
+            return ts ? { ...t, updatedAt: ts } : t;
+          });
+        }
+        if (dayStampUpdates.size > 0) {
+          const nextDays = { ...cur.dayPlans };
+          dayStampUpdates.forEach((ts, date) => {
+            if (nextDays[date]) nextDays[date] = { ...nextDays[date], updatedAt: ts };
+          });
+          patch.dayPlans = nextDays;
+        }
+        if (segStampUpdates.size > 0) {
+          patch.segments = (cur.segments || []).map((s) => {
+            const ts = segStampUpdates.get(s.id);
+            return ts ? { ...s, updatedAt: ts } : s;
+          });
+        }
+        return patch;
+      });
     });
   }
 
