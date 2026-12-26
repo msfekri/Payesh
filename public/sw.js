@@ -1,8 +1,11 @@
 // Payesh PWA Service Worker (GitHub Pages / Cloudflare Pages safe)
-// Uses fetch(new Request(req, { cache: 'no-cache' })) with offline cache fallback
-// so GitHub Pages' 10-minute CDN cache never blocks users from seeing updates.
+// CRITICAL:
+// 1) On activate, ONLY delete old `payesh-shell-*` caches — NEVER delete `payesh-tinyasr-models-*`
+//    or any other user-downloaded offline model cache!
+// 2) Do NOT call skipWaiting() automatically during install so an update never forces a surprise
+//    mid-session reload while the user is editing tasks or waiting for storage to flush.
 
-const CACHE_NAME = 'payesh-shell-v7';
+const CACHE_NAME = 'payesh-shell-v8';
 const SHELL_FILES = [
   './',
   './index.html',
@@ -25,7 +28,6 @@ self.addEventListener('install', (event) => {
           )
         )
       )
-      .then(() => self.skipWaiting())
   );
 });
 
@@ -36,7 +38,8 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            // ONLY prune previous shell caches; preserve TinyASR & all downloaded model caches!
+            .filter((key) => key.startsWith('payesh-shell-') && key !== CACHE_NAME)
             .map((key) => caches.delete(key))
         )
       )
@@ -61,7 +64,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache Supabase, Edge Functions, or external API requests
+  // Never cache Supabase, Edge Functions, HuggingFace model files (managed by tinyAsrEngine), or external APIs
   if (
     url.origin !== self.location.origin ||
     url.pathname.includes('/rest/v1/') ||
@@ -71,7 +74,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never stale-cache config.js silently: always try no-cache network first
   event.respondWith(
     fetch(new Request(req, { cache: 'no-cache' }))
       .then((networkRes) => {

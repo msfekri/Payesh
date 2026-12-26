@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Mail,
@@ -17,6 +17,8 @@ import {
   Clock,
   Smartphone,
   Archive,
+  ShieldCheck,
+  Bookmark,
 } from 'lucide-react';
 import { useAuthStore } from '../authStore';
 import { useFinanceStore } from '../financeStore';
@@ -25,6 +27,8 @@ import {
   formatJalaliDateTime,
   formatBytesCompact,
   LEGACY_SNAPSHOT_ID,
+  MAX_MANUAL_SNAPSHOTS,
+  MAX_AUTO_SNAPSHOTS,
 } from '../lib/snapshotSync';
 import { cn, toPersianDigits } from '../lib/utils';
 
@@ -33,8 +37,11 @@ export function AuthGateModal() {
     status,
     profile,
     isOnline,
+    isStoragePersistent,
     pendingSyncCount,
     authModalOpen,
+    authModalTab,
+    authModalQuickMode,
     error,
     snapshots,
     hasLegacySnapshot,
@@ -42,8 +49,10 @@ export function AuthGateModal() {
     isSavingSnapshot,
     isRestoringSnapshot,
     lastSavedSnapshotAt,
+    lastAutoSnapshotAt,
     lastRestoredSnapshotAt,
     closeAuthModal,
+    setAuthModalTab,
     signIn,
     signUp,
     signOut,
@@ -63,16 +72,28 @@ export function AuthGateModal() {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [editName, setEditName] = useState('');
-  const [snapshotNote, setSnapshotNote] = useState('');
+  const [backupName, setBackupName] = useState('');
+  const [backupNote, setBackupNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showProfileEdit, setShowProfileEdit] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (authModalOpen && authModalQuickMode && profile) {
+      const t = window.setTimeout(() => nameInputRef.current?.focus(), 80);
+      return () => window.clearTimeout(t);
+    }
+  }, [authModalOpen, authModalQuickMode, profile]);
 
   if (!authModalOpen) return null;
 
   const configured = isSupabaseConfigured();
+  const manualSnapshots = snapshots.filter((s) => s.kind === 'manual');
+  const autoSnapshots = snapshots.filter((s) => s.kind === 'auto');
+  const visibleSnapshots = authModalTab === 'auto' ? autoSnapshots : manualSnapshots;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,27 +102,26 @@ export function AuthGateModal() {
     try {
       if (mode === 'login') {
         const res = await signIn(email, password);
-        if (res.ok) {
-          await loadFinance();
-        }
+        if (res.ok) await loadFinance();
       } else {
         const res = await signUp(email, password, username, displayName);
-        if (res.ok) {
-          await loadFinance();
-        }
+        if (res.ok) await loadFinance();
       }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSaveSnapshot = async () => {
+  const handleSaveManualBackup = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setFeedback(null);
     setConfirmRestoreId(null);
     setConfirmDeleteId(null);
-    const res = await saveSnapshotToCloud(snapshotNote);
+    const res = await saveSnapshotToCloud(backupName, backupNote);
     if (res.ok) {
-      setSnapshotNote('');
+      setBackupName('');
+      setBackupNote('');
+      setAuthModalTab('manual');
     }
     setFeedback({ ok: res.ok, text: res.message });
   };
@@ -141,7 +161,7 @@ export function AuthGateModal() {
       dir="rtl"
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -149,7 +169,7 @@ export function AuthGateModal() {
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">
-              {profile ? 'نسخه‌های ابری پایش و حساب کاربری' : 'ورود به حساب ابری پایش'}
+              {profile ? 'بک‌آپ‌های ابری و حساب کاربری' : 'ورود به حساب ابری پایش'}
             </h2>
           </div>
           <button
@@ -173,7 +193,7 @@ export function AuthGateModal() {
               </p>
             </div>
           ) : profile ? (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {/* Compact Profile Header */}
               <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -191,8 +211,15 @@ export function AuthGateModal() {
                         تغییر نام
                       </button>
                     </div>
-                    <div className="text-[10px] text-slate-500 font-mono truncate" dir="ltr">
-                      @{profile.username}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] text-slate-500 font-mono" dir="ltr">
+                        @{profile.username}
+                      </span>
+                      {isStoragePersistent && (
+                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-emerald-700 dark:text-emerald-300">
+                          <ShieldCheck className="w-3 h-3" /> حافظه ماندگار
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -249,39 +276,42 @@ export function AuthGateModal() {
                 </div>
               )}
 
-              {/* Clear explanation of separation */}
-              <div className="text-[11px] leading-relaxed bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 border border-indigo-100 dark:border-indigo-900/50 rounded-xl px-3 py-2.5">
-                بخش <strong>پایش</strong> کاملاً محلی و سریع روی دستگاه ذخیره می‌شود و فقط با دکمه زیر یک فایل کامل در ابر ذخیره یا بازیابی می‌شود. بخش <strong>کیف پول مشترک (خرج‌ها)</strong> جداست و مثل قبل هر رکوردش خودکار سینک می‌شود.
-              </div>
-
-              {pendingSyncCount > 0 && (
-                <div className="text-[11px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
-                  {toPersianDigits(pendingSyncCount)} عملیات کیف پول (خرج‌ها) در صف ارسال به سرور است.
-                </div>
-              )}
-
-              {/* Save new full snapshot box */}
-              <div className="bg-white dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-2.5">
+              {/* Quick Manual Backup Creator */}
+              <form
+                onSubmit={handleSaveManualBackup}
+                className={cn(
+                  'border rounded-xl p-3 space-y-2',
+                  authModalQuickMode
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-white dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                )}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white">
-                    ذخیره نسخه جدید در ابر
+                  <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Bookmark className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    ثبت بک‌آپ دستی جدید
                   </span>
-                  {lastSavedSnapshotAt && (
-                    <span className="text-[10px] text-slate-500 font-mono" dir="ltr">
-                      آخرین ذخیره: {toPersianDigits(formatJalaliDateTime(lastSavedSnapshotAt).slice(5, 19))}
-                    </span>
-                  )}
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {toPersianDigits(manualSnapshots.length)} / {toPersianDigits(MAX_MANUAL_SNAPSHOTS)}
+                  </span>
                 </div>
                 <input
+                  ref={nameInputRef}
                   type="text"
-                  value={snapshotNote}
-                  onChange={(e) => setSnapshotNote(e.target.value)}
-                  placeholder="یادداشت کوتاه اختیاری (مثلاً: آخر شب، بعد از برنامه‌ریزی)"
-                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 dark:text-white"
+                  value={backupName}
+                  onChange={(e) => setBackupName(e.target.value)}
+                  placeholder="نام بک‌آپ (مثلاً: آخر شب جمعه، قبل از سفر)"
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={backupNote}
+                  onChange={(e) => setBackupNote(e.target.value)}
+                  placeholder="یادداشت کوتاه اختیاری"
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-[11px] focus:outline-none focus:border-indigo-500 dark:text-white"
                 />
                 <button
-                  type="button"
-                  onClick={handleSaveSnapshot}
+                  type="submit"
                   disabled={isSavingSnapshot || isRestoringSnapshot || !isOnline}
                   className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer"
                 >
@@ -292,11 +322,17 @@ export function AuthGateModal() {
                   )}
                   <span>
                     {isSavingSnapshot
-                      ? 'در حال ذخیره کامل دیتابیس...'
-                      : 'ذخیره کل دیتابیس پایش (نسخه جدید)'}
+                      ? 'در حال ذخیره نسخه دستی...'
+                      : 'ذخیره بک‌آپ دستی در ابر'}
                   </span>
                 </button>
-              </div>
+              </form>
+
+              {pendingSyncCount > 0 && (
+                <div className="text-[11px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+                  {toPersianDigits(pendingSyncCount)} عملیات کیف پول مشترک (خرج‌ها) در صف ارسال است.
+                </div>
+              )}
 
               {feedback && (
                 <div
@@ -311,32 +347,76 @@ export function AuthGateModal() {
                 </div>
               )}
 
-              {/* Snapshots history list */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-                    <Clock className="w-3.5 h-3.5 text-slate-500" />
-                    <span>نسخه‌های ذخیره‌شده در ابر</span>
-                    {snapshots.length > 0 && (
-                      <span className="text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded">
-                        {toPersianDigits(snapshots.length)}
-                      </span>
-                    )}
+              {/* Two-Category Backup Tabs */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex-1 grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalTab('manual');
+                        setConfirmRestoreId(null);
+                        setConfirmDeleteId(null);
+                      }}
+                      className={cn(
+                        'py-1.5 px-2 text-[11px] font-bold rounded-lg transition-all',
+                        authModalTab === 'manual'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      )}
+                    >
+                      دستی ({toPersianDigits(manualSnapshots.length)}/{toPersianDigits(MAX_MANUAL_SNAPSHOTS)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalTab('auto');
+                        setConfirmRestoreId(null);
+                        setConfirmDeleteId(null);
+                      }}
+                      className={cn(
+                        'py-1.5 px-2 text-[11px] font-bold rounded-lg transition-all',
+                        authModalTab === 'auto'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      )}
+                    >
+                      خودکار ({toPersianDigits(autoSnapshots.length)}/{toPersianDigits(MAX_AUTO_SNAPSHOTS)})
+                    </button>
                   </div>
                   <button
                     type="button"
                     onClick={handleRefreshList}
                     disabled={isLoadingSnapshots || !isOnline}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 px-2 py-1 rounded-lg disabled:opacity-50"
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 disabled:opacity-50"
+                    title="به‌روزرسانی لیست"
                   >
-                    <RefreshCw className={cn('w-3 h-3', isLoadingSnapshots && 'animate-spin')} />
-                    <span>به‌روزرسانی لیست</span>
+                    <RefreshCw className={cn('w-3.5 h-3.5', isLoadingSnapshots && 'animate-spin')} />
                   </button>
+                </div>
+
+                {/* Short category context */}
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 flex-wrap">
+                  {authModalTab === 'manual' ? (
+                    <span>بک‌آپ‌های نام‌گذاری‌شده شما (بک‌آپ خودکار آن‌ها را پاک نمی‌کند).</span>
+                  ) : (
+                    <span>وقتی اپ را باز کنی و حداقل ۱ ساعت گذشته باشد، یک نسخه خودکار می‌گیرد (۵ نسخه آخر).</span>
+                  )}
+                  {authModalTab === 'auto' && lastAutoSnapshotAt && (
+                    <span className="font-mono">
+                      آخرین: {toPersianDigits(formatJalaliDateTime(lastAutoSnapshotAt).slice(5, 19))}
+                    </span>
+                  )}
+                  {authModalTab === 'manual' && lastSavedSnapshotAt && (
+                    <span className="font-mono">
+                      آخرین: {toPersianDigits(formatJalaliDateTime(lastSavedSnapshotAt).slice(5, 19))}
+                    </span>
+                  )}
                 </div>
 
                 {lastRestoredSnapshotAt && (
                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                    آخرین نسخه بازیابی‌شده روی این دستگاه:{' '}
+                    آخرین نسخه بازیابی‌شده:{' '}
                     <span className="font-mono font-bold">
                       {toPersianDigits(formatJalaliDateTime(lastRestoredSnapshotAt))}
                     </span>
@@ -350,15 +430,17 @@ export function AuthGateModal() {
                 ) : isLoadingSnapshots && snapshots.length === 0 ? (
                   <div className="text-xs text-slate-500 py-6 text-center flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>در حال دریافت لیست نسخه‌ها...</span>
+                    <span>در حال دریافت لیست...</span>
                   </div>
-                ) : snapshots.length === 0 && !hasLegacySnapshot ? (
+                ) : visibleSnapshots.length === 0 && !(authModalTab === 'manual' && hasLegacySnapshot) ? (
                   <div className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-4 text-center">
-                    هنوز هیچ نسخه‌ای با سیستم جدید ذخیره نکرده‌اید. دکمه بالا را بزنید تا اولین نسخه کامل ذخیره شود.
+                    {authModalTab === 'manual'
+                      ? 'هنوز بک‌آپ دستی ذخیره نکرده‌اید. نام دلخواه بزنید و دکمه بالا را بزنید.'
+                      : 'هنوز بک‌آپ خودکاری ثبت نشده است. با باز کردن اپ (بعد از گذشت ۱ ساعت) خودکار ثبت می‌شود.'}
                   </div>
                 ) : (
-                  <div className="space-y-2 max-h-64 overflow-y-auto pl-0.5">
-                    {snapshots.map((snap, idx) => (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pl-0.5">
+                    {visibleSnapshots.map((snap, idx) => (
                       <div
                         key={snap.id}
                         className={cn(
@@ -368,48 +450,51 @@ export function AuthGateModal() {
                             : 'bg-white dark:bg-slate-800/40 border-slate-200 dark:border-slate-700'
                         )}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-bold font-mono text-slate-900 dark:text-white">
-                                {toPersianDigits(formatJalaliDateTime(snap.createdAt))}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {snap.name}
+                            </span>
+                            {idx === 0 && (
+                              <span className="shrink-0 text-[9px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
+                                جدیدترین
                               </span>
-                              {idx === 0 && (
-                                <span className="text-[9px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
-                                  جدیدترین
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap">
-                              <span className="inline-flex items-center gap-1">
-                                <Smartphone className="w-3 h-3" />
-                                {snap.device}
-                              </span>
-                              <span>·</span>
-                              <span>
-                                {toPersianDigits(snap.tasksCount)} تسک / {toPersianDigits(snap.daysCount)} روز
-                              </span>
-                              {snap.sizeBytes > 0 && (
-                                <>
-                                  <span>·</span>
-                                  <span dir="ltr" className="font-mono">
-                                    {formatBytesCompact(snap.sizeBytes)}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                            {snap.note && (
-                              <div className="text-[11px] text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800 rounded-md px-2 py-1">
-                                {snap.note}
-                              </div>
                             )}
                           </div>
+                          <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap">
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Clock className="w-3 h-3" />
+                              {toPersianDigits(formatJalaliDateTime(snap.createdAt))}
+                            </span>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Smartphone className="w-3 h-3" />
+                              {snap.device}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {toPersianDigits(snap.tasksCount)} تسک / {toPersianDigits(snap.daysCount)} روز
+                            </span>
+                            {snap.sizeBytes > 0 && (
+                              <>
+                                <span>·</span>
+                                <span dir="ltr" className="font-mono">
+                                  {formatBytesCompact(snap.sizeBytes)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {snap.note && snap.note !== snap.name && (
+                            <div className="text-[11px] text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800 rounded-md px-2 py-1">
+                              {snap.note}
+                            </div>
+                          )}
                         </div>
 
                         {confirmRestoreId === snap.id ? (
                           <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-2 space-y-2 text-[11px]">
                             <p className="text-amber-900 dark:text-amber-200">
-                              کل داده‌های فعلی پایش روی این دستگاه پاک شده و دقیقاً با این نسخه جایگزین می‌شوند. تایید می‌کنید؟
+                              کل داده‌های فعلی پایش روی این دستگاه با این نسخه جایگزین می‌شوند. تایید می‌کنید؟
                             </p>
                             <div className="flex gap-2">
                               <button
@@ -463,7 +548,7 @@ export function AuthGateModal() {
                               className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:opacity-90 text-white text-[11px] font-bold transition-opacity"
                             >
                               <Download className="w-3 h-3" />
-                              <span>بازیابی این نسخه</span>
+                              <span>بازیابی</span>
                             </button>
                             <button
                               type="button"
@@ -480,7 +565,7 @@ export function AuthGateModal() {
                                 setConfirmDeleteId(snap.id);
                               }}
                               className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title="حذف این نسخه از ابر"
+                              title="حذف از ابر"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -489,13 +574,13 @@ export function AuthGateModal() {
                       </div>
                     ))}
 
-                    {hasLegacySnapshot && (
+                    {authModalTab === 'manual' && hasLegacySnapshot && (
                       <div className="border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-3 space-y-2 bg-slate-50/70 dark:bg-slate-800/30">
                         <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                          نسخه قدیمی ابری (قبل از سیستم نسخه‌بندی)
+                          نسخه قدیمی ابری (قبل از سیستم جدید)
                         </div>
                         <p className="text-[10px] text-slate-500">
-                          اگر داده مهمی روی سرور قدیمی داشتید می‌توانید از اینجا یک بار بازیابی یا دانلودش کنید.
+                          داده‌های قدیمی ذخیره شده روی سرور را می‌توانید از اینجا بازیابی یا دانلود کنید.
                         </p>
                         {confirmRestoreId === LEGACY_SNAPSHOT_ID ? (
                           <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-2 space-y-2 text-[11px]">

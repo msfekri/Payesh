@@ -1,13 +1,47 @@
-// iOS Safari-safe IndexedDB key-value wrapper with automatic reopen on
-// InvalidStateError / "The database connection is closing", plus localStorage fallback
-// and debounced async writes so UI taps on mobile remain instant.
+// Resilient dual-layer local persistence for Android Chrome PWA & iOS Safari:
+// 1) Requests navigator.storage.persist() so the OS never evicts IndexedDB or downloaded TinyASR models.
+// 2) Writes core app state to IndexedDB AND mirrors compact copies (< 2.2MB) to localStorage so even
+//    if IndexedDB hiccups or resets after a crash, local data recovers immediately with zero data loss.
+// 3) Anti-wipe guard prevents an empty unhydrated initial state from overwriting populated data on disk.
+// 4) Fast flush on pagehide, visibilitychange(hidden), beforeunload, and freeze events.
 
 const DB_NAME = 'payesh-idb-v1';
 const STORE_NAME = 'kv';
 const DB_VERSION = 1;
+const MIRROR_KEYS = new Set(['daily-planner-storage-v2', 'payesh-finance-storage-v1']);
+const MAX_MIRROR_BYTES = 2_200_000;
 
 let dbInstance: IDBDatabase | null = null;
 let openPromise: Promise<IDBDatabase | null> | null = null;
+let persistRequested = false;
+let allowExplicitEmptyOverwrite = false;
+
+export function allowNextEmptyStorageOverwrite(allowed: boolean) {
+  allowExplicitEmptyOverwrite = allowed;
+}
+
+/**
+ * Asks Chrome/Android/Safari to mark this PWA origin as persistent so IndexedDB
+ * and downloaded TinyASR model caches are NOT evicted under storage pressure.
+ */
+export async function ensurePersistentStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+  if (persistRequested) {
+    try {
+      return await navigator.storage.persisted();
+    } catch {
+      return false;
+    }
+  }
+  persistRequested = true;
+  try {
+    const already = await navigator.storage.persisted();
+    if (already) return true;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
 
 function isClosingError(err: unknown): boolean {
   if (!err) return false;
@@ -19,6 +53,31 @@ function isClosingError(err: unknown): boolean {
     msg.includes('InvalidStateError') ||
     msg.includes('Connection is closing')
   );
+}
+
+function isPopulatedPayeshJson(raw: string | null): boolean {
+  if (!raw || raw.length < 40) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    const st = parsed?.state;
+    if (!st) return false;
+    const hasTasks = Array.isArray(st.tasks) && st.tasks.length > 0;
+    const hasDays = st.dayPlans && typeof st.dayPlans === 'object' && Object.keys(st.dayPlans).length > 0;
+    const hasCats = Array.isArray(st.categories) && st.categories.length > 0;
+    return hasTasks || hasDays || hasCats;
+  } catch {
+    return false;
+  }
+}
+
+function mirrorToLocalStorage(key: string, value: string): void {
+  if (!MIRROR_KEYS.has(key)) return;
+  if (value.length > MAX_MIRROR_BYTES) return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore quota errors; IndexedDB remains primary
+  }
 }
 
 function resetDbConnection() {
@@ -47,12 +106,8 @@ function openDB(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => {
         const db = req.result;
-        db.onversionchange = () => {
-          resetDbConnection();
-        };
-        db.onclose = () => {
-          resetDbConnection();
-        };
+        db.onversionchange = () => resetDbConnection();
+        db.onclose = () => resetDbConnection();
         dbInstance = db;
         resolve(db);
       };
@@ -115,16 +170,43 @@ async function runIdbOp<T>(
 }
 
 export async function idbGet(key: string): Promise<string | null> {
-  const val = await runIdbOp<string | undefined>('readonly', (s) => s.get(key));
-  if (typeof val === 'string') return val;
+  const idbVal = await runIdbOp<string | undefined>('readonly', (s) => s.get(key));
+  let lsVal: string | null = null;
   try {
-    return localStorage.getItem(key);
+    lsVal = localStorage.getItem(key);
   } catch {
-    return null;
+    lsVal = null;
   }
+
+  // Anti-wipe recovery for Payesh core store:
+  // If IndexedDB is missing OR unexpectedly empty while localStorage has real data, recover localStorage!
+  if (key === 'daily-planner-storage-v2') {
+    const idbPopulated = typeof idbVal === 'string' && isPopulatedPayeshJson(idbVal);
+    const lsPopulated = isPopulatedPayeshJson(lsVal);
+    if (!idbPopulated && lsPopulated && lsVal) {
+      // Self-heal IndexedDB right away
+      void idbSet(key, lsVal);
+      return lsVal;
+    }
+    if (typeof idbVal === 'string') {
+      // Keep localStorage mirror warm for crash resilience
+      if (idbPopulated && !lsPopulated) {
+        mirrorToLocalStorage(key, idbVal);
+      }
+      return idbVal;
+    }
+    return lsVal;
+  }
+
+  if (typeof idbVal === 'string') return idbVal;
+  return lsVal;
 }
 
 export async function idbSet(key: string, value: string): Promise<void> {
+  // Always mirror core stores synchronously to localStorage first when small enough
+  // so an immediate Android process kill never loses the latest save!
+  mirrorToLocalStorage(key, value);
+
   const ok = await new Promise<boolean>(async (resolve) => {
     const db = await openDB();
     if (!db) {
@@ -167,7 +249,6 @@ export async function idbSet(key: string, value: string): Promise<void> {
     exec(db, true);
   });
 
-  // Fallback to localStorage only if IndexedDB fails
   if (!ok) {
     try {
       localStorage.setItem(key, value);
@@ -186,20 +267,37 @@ export async function idbRemove(key: string): Promise<void> {
   }
 }
 
-// Debounced async StateStorage for Zustand persist
-// Prevents blocking the main thread on rapid mobile clicks & tab switches.
 const pendingWrites = new Map<string, { timer: number; value: string }>();
+
+function safeWriteEntry(key: string, value: string): void {
+  // Anti-wipe guard: never silently overwrite a populated localStorage mirror of Payesh with an empty shell
+  if (key === 'daily-planner-storage-v2' && !allowExplicitEmptyOverwrite) {
+    try {
+      const existingLs = localStorage.getItem(key);
+      if (isPopulatedPayeshJson(existingLs) && !isPopulatedPayeshJson(value)) {
+        console.warn('Blocked accidental empty overwrite of Payesh local data');
+        return;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  void idbSet(key, value);
+}
 
 export function flushPendingWrites(): void {
   pendingWrites.forEach((entry, key) => {
     window.clearTimeout(entry.timer);
     pendingWrites.delete(key);
-    void idbSet(key, entry.value);
+    safeWriteEntry(key, entry.value);
   });
 }
 
 if (typeof window !== 'undefined') {
+  void ensurePersistentStorage();
   window.addEventListener('pagehide', flushPendingWrites);
+  window.addEventListener('beforeunload', flushPendingWrites);
+  document.addEventListener('freeze', flushPendingWrites);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       flushPendingWrites();
@@ -209,7 +307,6 @@ if (typeof window !== 'undefined') {
 
 export const safeAsyncStorage = {
   getItem: async (key: string): Promise<string | null> => {
-    // If there is a pending write in memory, return it immediately
     const pending = pendingWrites.get(key);
     if (pending) return pending.value;
     return idbGet(key);
@@ -219,8 +316,8 @@ export const safeAsyncStorage = {
     if (existing) window.clearTimeout(existing.timer);
     const timer = window.setTimeout(() => {
       pendingWrites.delete(key);
-      void idbSet(key, value);
-    }, 350);
+      safeWriteEntry(key, value);
+    }, 120);
     pendingWrites.set(key, { timer, value });
   },
   removeItem: async (key: string): Promise<void> => {
@@ -233,7 +330,6 @@ export const safeAsyncStorage = {
   },
 };
 
-// Lightweight synchronous storage adapter for Supabase Auth (iOS Safari safe)
 export const safeAuthStorage = {
   getItem: (key: string): string | null => {
     try {

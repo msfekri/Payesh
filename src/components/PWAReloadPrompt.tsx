@@ -1,29 +1,32 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
+import { flushPendingWrites } from '../lib/safeStorage';
 
 export function PWAReloadPrompt() {
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [needRefresh, setNeedRefresh] = useState(false);
+  const userTriggeredRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
     let isMounted = true;
     let checkInterval: number | undefined;
-    let registrationRef: ServiceWorkerRegistration | undefined;
 
     const handleControllerChange = () => {
+      // ONLY reload when the user explicitly clicked the update button,
+      // and flush all pending storage writes first so zero local data is ever lost!
+      if (!userTriggeredRef.current) return;
+      flushPendingWrites();
       window.location.reload();
     };
 
     const register = async () => {
       try {
-        // Avoid SW caching interference in localhost dev unless served over production build
         if (window.location.hostname === 'localhost' && import.meta.env.DEV) {
           return;
         }
         const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
-        registrationRef = reg;
 
         if (reg.waiting && isMounted) {
           setWaitingWorker(reg.waiting);
@@ -41,7 +44,6 @@ export function PWAReloadPrompt() {
           });
         });
 
-        // Check for updates every 30 minutes
         checkInterval = window.setInterval(() => {
           reg.update().catch(() => {});
         }, 30 * 60 * 1000);
@@ -57,11 +59,12 @@ export function PWAReloadPrompt() {
       isMounted = false;
       if (checkInterval) window.clearInterval(checkInterval);
       navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
-      void registrationRef;
     };
   }, []);
 
   const handleUpdate = () => {
+    flushPendingWrites();
+    userTriggeredRef.current = true;
     if (waitingWorker) {
       waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     } else {

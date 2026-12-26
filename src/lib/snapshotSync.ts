@@ -1,9 +1,10 @@
-// Manual Versioned Full-Database Snapshot Sync for Payesh (پایش).
-// - Zero automatic background pushes, zero silent merges, zero Realtime conflicts.
-// - Shared Finance wallet stays completely separate and continues normal record-by-record sync.
-// - Stores each Payesh snapshot as ONE versioned row inside existing `public.day_plans` table
-//   with reserved key prefix `__snap__:<timestamp>-<rand>`, so it works IMMEDIATELY without
-//   requiring any new SQL migration.
+// Two-Category Manual & Automatic Versioned Cloud Backups for Payesh (پایش).
+// - Manual backups (`kind: 'manual'`): user-named backups, keeps up to 20, user can delete anytime.
+// - Auto backups (`kind: 'auto'`): automatic hourly backup taken ONLY when the app is opened/resumed
+//   and at least 1 hour has passed since the last auto backup (keeps last 5, never touches manual backups!).
+// - Shared Finance wallet remains completely separate and continues normal record-by-record sync.
+// - Stored as versioned rows in existing `public.day_plans` table using reserved key prefix `__snap__:`
+//   so it works immediately with zero extra SQL migrations.
 
 import * as jalaali from 'jalaali-js';
 import { getSupabase } from './supabase';
@@ -21,7 +22,11 @@ import type {
 
 export const SNAPSHOT_PREFIX = '__snap__:';
 export const LEGACY_SNAPSHOT_ID = '__legacy__';
-const MAX_SNAPSHOTS_TO_KEEP = 25;
+export const MAX_MANUAL_SNAPSHOTS = 20;
+export const MAX_AUTO_SNAPSHOTS = 5;
+export const AUTO_BACKUP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+
+export type SnapshotKind = 'manual' | 'auto';
 
 export interface PayeshSnapshotData {
   categories: Category[];
@@ -40,7 +45,9 @@ export interface PayeshSnapshotData {
 }
 
 export interface CloudSnapshotMeta {
-  id: string; // e.g. __snap__:1766564700000-ab12 or __legacy__
+  id: string;
+  kind: SnapshotKind;
+  name: string; // Custom user name for manual backups, or auto label for auto backups
   createdAt: string; // ISO
   device: string;
   note: string;
@@ -105,7 +112,7 @@ export function formatBytesCompact(bytes: number): string {
 
 /**
  * Lists all saved cloud snapshots (metadata only — super fast) newest first.
- * Also reports if legacy record-by-record cloud data exists so user never loses prior backups.
+ * Existing older snapshots without a `kind` field default safely to `'manual'`.
  */
 export async function listCloudSnapshots(
   userId: string
@@ -114,7 +121,6 @@ export async function listCloudSnapshots(
   if (!sb) return { ok: false, snapshots: [], hasLegacy: false, error: 'کلاینت Supabase آماده نیست.' };
 
   try {
-    // Query only metadata JSON path so listing stays tiny and instant
     const [snapRes, legacyCheckRes] = await Promise.all([
       sb
         .from('day_plans')
@@ -122,7 +128,7 @@ export async function listCloudSnapshots(
         .eq('user_id', userId)
         .like('date', `${SNAPSHOT_PREFIX}%`)
         .order('updated_at', { ascending: false })
-        .limit(50),
+        .limit(60),
       sb
         .from('payesh_settings')
         .select('updated_at')
@@ -137,8 +143,14 @@ export async function listCloudSnapshots(
     const snapshots: CloudSnapshotMeta[] = [];
     for (const row of snapRes.data || []) {
       const m = (row as { date: string; updated_at?: string; meta?: Partial<CloudSnapshotMeta> }).meta;
+      const inferredKind: SnapshotKind =
+        m?.kind === 'auto' || row.date.startsWith(`${SNAPSHOT_PREFIX}auto-`) ? 'auto' : 'manual';
+      const fallbackName =
+        inferredKind === 'auto' ? 'بک‌آپ خودکار ساعتی' : (m?.note || 'بک‌آپ دستی');
       snapshots.push({
         id: row.date,
+        kind: inferredKind,
+        name: (m?.name || fallbackName).trim(),
         createdAt: m?.createdAt || row.updated_at || new Date().toISOString(),
         device: m?.device || 'دستگاه نامشخص',
         note: m?.note || '',
@@ -149,7 +161,6 @@ export async function listCloudSnapshots(
       });
     }
 
-    // Sort strictly newest first by createdAt
     snapshots.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
     const hasLegacy = Boolean(legacyCheckRes.data?.updated_at);
@@ -165,13 +176,14 @@ export async function listCloudSnapshots(
 }
 
 /**
- * Saves one complete Payesh database snapshot to Supabase with exact timestamp & device metadata.
- * Keeps up to MAX_SNAPSHOTS_TO_KEEP newest snapshots to keep cloud storage tidy.
+ * Saves one complete Payesh database snapshot to Supabase in its own category:
+ * - `'manual'` keeps up to 20 snapshots (never pruned by auto backups!)
+ * - `'auto'` keeps only the 5 newest automatic snapshots
  */
 export async function saveCloudSnapshot(
   userId: string,
   snapshot: PayeshSnapshotData,
-  note = ''
+  options?: { kind?: SnapshotKind; name?: string; note?: string }
 ): Promise<{ ok: boolean; meta?: CloudSnapshotMeta; error?: string }> {
   const sb = getSupabase();
   if (!sb) return { ok: false, error: 'کلاینت Supabase آماده نیست.' };
@@ -179,21 +191,40 @@ export async function saveCloudSnapshot(
     return { ok: false, error: 'اینترنت قطع است؛ برای ذخیره در ابر به اینترنت نیاز است.' };
   }
 
+  const kind: SnapshotKind = options?.kind === 'auto' ? 'auto' : 'manual';
+  const rawName = (options?.name || '').trim().slice(0, 80);
+  const rawNote = (options?.note || '').trim().slice(0, 120);
+
+  // Never allow an empty auto backup to pollute history!
+  const tasksCount = Array.isArray(snapshot.tasks) ? snapshot.tasks.length : 0;
+  const daysCount = snapshot.dayPlans ? Object.keys(snapshot.dayPlans).length : 0;
+  const segmentsCount = Array.isArray(snapshot.segments) ? snapshot.segments.length : 0;
+  if (kind === 'auto' && tasksCount === 0 && daysCount === 0) {
+    return { ok: false, error: 'اطلاعات محلی خالی است؛ بک‌آپ خودکار انجام نشد.' };
+  }
+
   try {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const id = `${SNAPSHOT_PREFIX}${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
+    const prefix = kind === 'auto' ? `${SNAPSHOT_PREFIX}auto-` : `${SNAPSHOT_PREFIX}manual-`;
+    const id = `${prefix}${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
     const cleanJson = JSON.stringify(snapshot);
     const sizeBytes = new Blob([cleanJson]).size;
 
     const meta: CloudSnapshotMeta = {
       id,
+      kind,
+      name:
+        rawName ||
+        (kind === 'auto'
+          ? `خودکار ${formatJalaliDateTime(nowIso)}`
+          : `بک‌آپ دستی ${formatJalaliDateTime(nowIso).slice(0, 10)}`),
       createdAt: nowIso,
       device: detectDeviceLabel(),
-      note: note.trim().slice(0, 120),
-      tasksCount: Array.isArray(snapshot.tasks) ? snapshot.tasks.length : 0,
-      daysCount: snapshot.dayPlans ? Object.keys(snapshot.dayPlans).length : 0,
-      segmentsCount: Array.isArray(snapshot.segments) ? snapshot.segments.length : 0,
+      note: rawNote,
+      tasksCount,
+      daysCount,
+      segmentsCount,
       sizeBytes,
     };
 
@@ -212,18 +243,29 @@ export async function saveCloudSnapshot(
       return { ok: false, error: error.message };
     }
 
-    // Best-effort prune oldest snapshots past MAX_SNAPSHOTS_TO_KEEP
+    // Category-isolated pruning: auto backups NEVER delete manual backups and vice versa!
     try {
-      const { data: allIds } = await sb
+      const limit = kind === 'auto' ? MAX_AUTO_SNAPSHOTS : MAX_MANUAL_SNAPSHOTS;
+      const { data: allRows } = await sb
         .from('day_plans')
-        .select('date, updated_at')
+        .select('date, updated_at, kind:data->meta->kind')
         .eq('user_id', userId)
         .like('date', `${SNAPSHOT_PREFIX}%`)
         .order('updated_at', { ascending: false });
-      if (Array.isArray(allIds) && allIds.length > MAX_SNAPSHOTS_TO_KEEP) {
-        const toDelete = allIds.slice(MAX_SNAPSHOTS_TO_KEEP).map((r) => r.date);
-        if (toDelete.length > 0) {
-          await sb.from('day_plans').delete().eq('user_id', userId).in('date', toDelete);
+
+      if (Array.isArray(allRows)) {
+        const sameKindRows = allRows.filter((r: any) => {
+          const rKind: SnapshotKind =
+            r.kind === 'auto' || String(r.date).startsWith(`${SNAPSHOT_PREFIX}auto-`)
+              ? 'auto'
+              : 'manual';
+          return rKind === kind;
+        });
+        if (sameKindRows.length > limit) {
+          const toDelete = sameKindRows.slice(limit).map((r: any) => r.date);
+          if (toDelete.length > 0) {
+            await sb.from('day_plans').delete().eq('user_id', userId).in('date', toDelete);
+          }
         }
       }
     } catch {
@@ -236,9 +278,6 @@ export async function saveCloudSnapshot(
   }
 }
 
-/**
- * Downloads a specific full snapshot by ID (or legacy tables if id === LEGACY_SNAPSHOT_ID).
- */
 export async function downloadCloudSnapshot(
   userId: string,
   snapshotId: string
@@ -302,6 +341,8 @@ export async function downloadCloudSnapshot(
         snapshot,
         meta: {
           id: LEGACY_SNAPSHOT_ID,
+          kind: 'manual',
+          name: 'نسخه قدیمی ابری',
           createdAt: settingsRes.data?.updated_at || new Date().toISOString(),
           device: 'سیستم قبلی',
           note: 'داده‌های قبلی ذخیره‌شده در ابر',
@@ -326,21 +367,16 @@ export async function downloadCloudSnapshot(
       return { ok: false, error: 'فایل نسخه انتخاب‌شده پیدا نشد یا معتبر نیست.' };
     }
 
-    const rawSnap = data.data.snapshot as PayeshSnapshotData;
-    const rawMeta = data.data.meta as CloudSnapshotMeta | undefined;
     return {
       ok: true,
-      snapshot: rawSnap,
-      meta: rawMeta,
+      snapshot: data.data.snapshot as PayeshSnapshotData,
+      meta: data.data.meta as CloudSnapshotMeta | undefined,
     };
   } catch (err) {
     return { ok: false, error: String((err as Error)?.message || err) };
   }
 }
 
-/**
- * Deletes a single saved snapshot from Supabase.
- */
 export async function deleteCloudSnapshot(
   userId: string,
   snapshotId: string

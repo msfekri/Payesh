@@ -21,8 +21,10 @@ import {
   saveCloudSnapshot,
   downloadCloudSnapshot,
   deleteCloudSnapshot,
+  AUTO_BACKUP_INTERVAL_MS,
   type CloudSnapshotMeta,
   type PayeshSnapshotData,
+  type SnapshotKind,
 } from './lib/snapshotSync';
 import {
   useAppStore,
@@ -30,7 +32,12 @@ import {
   DEFAULT_WORK_DOMAINS,
   DEFAULT_DOMAIN_WRAPPERS,
 } from './store';
-import { safeAuthStorage, idbRemove } from './lib/safeStorage';
+import {
+  safeAuthStorage,
+  idbRemove,
+  ensurePersistentStorage,
+  allowNextEmptyStorageOverwrite,
+} from './lib/safeStorage';
 
 const LOCAL_PREFS_KEY = 'payesh-local-prefs-v1';
 
@@ -38,6 +45,7 @@ interface LocalPrefs {
   lastModule: 'payesh' | 'finance';
   theme: 'light' | 'dark';
   lastSavedSnapshotAt?: string | null;
+  lastAutoSnapshotAt?: string | null;
   lastRestoredSnapshotAt?: string | null;
 }
 
@@ -50,6 +58,7 @@ function readLocalPrefs(): LocalPrefs {
         lastModule: p.lastModule === 'finance' ? 'finance' : 'payesh',
         theme: p.theme === 'dark' ? 'dark' : 'light',
         lastSavedSnapshotAt: p.lastSavedSnapshotAt || null,
+        lastAutoSnapshotAt: p.lastAutoSnapshotAt || null,
         lastRestoredSnapshotAt: p.lastRestoredSnapshotAt || null,
       };
     }
@@ -60,6 +69,7 @@ function readLocalPrefs(): LocalPrefs {
     lastModule: 'payesh',
     theme: 'light',
     lastSavedSnapshotAt: null,
+    lastAutoSnapshotAt: null,
     lastRestoredSnapshotAt: null,
   };
 }
@@ -87,6 +97,8 @@ function getCurrentPayeshSnapshot(): PayeshSnapshotData {
   };
 }
 
+let autoBackupInFlight = false;
+
 export type AuthStatus =
   | 'initializing'
   | 'authenticated'
@@ -100,22 +112,27 @@ interface AuthState {
   lastModule: 'payesh' | 'finance';
   theme: 'light' | 'dark';
   isOnline: boolean;
+  isStoragePersistent: boolean;
   pendingSyncCount: number; // Shared Finance wallet offline ops only
   authModalOpen: boolean;
+  authModalTab: SnapshotKind;
+  authModalQuickMode: boolean;
   error: string | null;
 
-  // Manual versioned snapshots for Payesh
+  // Two-category cloud backups for Payesh (manual up to 20, auto last 5)
   snapshots: CloudSnapshotMeta[];
   hasLegacySnapshot: boolean;
   isLoadingSnapshots: boolean;
   isSavingSnapshot: boolean;
   isRestoringSnapshot: boolean;
   lastSavedSnapshotAt: string | null;
+  lastAutoSnapshotAt: string | null;
   lastRestoredSnapshotAt: string | null;
 
   initialize: () => Promise<void>;
-  openAuthModal: () => void;
+  openAuthModal: (options?: { tab?: SnapshotKind; quick?: boolean }) => void;
   closeAuthModal: () => void;
+  setAuthModalTab: (tab: SnapshotKind) => void;
   setLastModule: (mod: 'payesh' | 'finance') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
@@ -130,9 +147,13 @@ interface AuthState {
   updateDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
   refreshOnlineStatus: () => void;
 
-  // Manual snapshot operations
+  // Manual & Auto backup operations
   fetchSnapshots: () => Promise<{ ok: boolean; error?: string }>;
-  saveSnapshotToCloud: (note?: string) => Promise<{ ok: boolean; message: string; meta?: CloudSnapshotMeta }>;
+  saveSnapshotToCloud: (
+    name?: string,
+    note?: string
+  ) => Promise<{ ok: boolean; message: string; meta?: CloudSnapshotMeta }>;
+  maybeRunHourlyAutoBackup: () => Promise<boolean>;
   restoreSnapshotFromCloud: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
   downloadSnapshotJson: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
   removeSnapshotFromCloud: (snapshotId: string) => Promise<{ ok: boolean; message: string }>;
@@ -147,8 +168,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   lastModule: initialPrefs.lastModule,
   theme: initialPrefs.theme,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isStoragePersistent: false,
   pendingSyncCount: getPendingSyncCount(),
   authModalOpen: false,
+  authModalTab: 'manual',
+  authModalQuickMode: false,
   error: null,
 
   snapshots: [],
@@ -157,15 +181,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isSavingSnapshot: false,
   isRestoringSnapshot: false,
   lastSavedSnapshotAt: initialPrefs.lastSavedSnapshotAt || null,
+  lastAutoSnapshotAt: initialPrefs.lastAutoSnapshotAt || null,
   lastRestoredSnapshotAt: initialPrefs.lastRestoredSnapshotAt || null,
 
-  openAuthModal: () => {
-    set({ authModalOpen: true, error: null });
+  openAuthModal: (options) => {
+    set({
+      authModalOpen: true,
+      authModalTab: options?.tab || 'manual',
+      authModalQuickMode: Boolean(options?.quick),
+      error: null,
+    });
     if (get().profile && navigator.onLine) {
       void get().fetchSnapshots();
     }
   },
-  closeAuthModal: () => set({ authModalOpen: false, error: null }),
+  closeAuthModal: () => set({ authModalOpen: false, authModalQuickMode: false, error: null }),
+  setAuthModalTab: (tab) => set({ authModalTab: tab }),
 
   refreshOnlineStatus: () => {
     const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -183,6 +214,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       lastModule: mod,
       theme: s.theme,
       lastSavedSnapshotAt: s.lastSavedSnapshotAt,
+      lastAutoSnapshotAt: s.lastAutoSnapshotAt,
       lastRestoredSnapshotAt: s.lastRestoredSnapshotAt,
     });
     set({ lastModule: mod });
@@ -208,6 +240,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       lastModule: s.lastModule,
       theme,
       lastSavedSnapshotAt: s.lastSavedSnapshotAt,
+      lastAutoSnapshotAt: s.lastAutoSnapshotAt,
       lastRestoredSnapshotAt: s.lastRestoredSnapshotAt,
     });
     set({ theme });
@@ -237,6 +270,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('dark', get().theme === 'dark');
     }
+
+    // Request persistent storage immediately so Android Chrome protects IndexedDB & TinyASR models!
+    void ensurePersistentStorage().then((isStoragePersistent) => {
+      set({ isStoragePersistent });
+    });
 
     if (!isSupabaseConfigured()) {
       set({ status: 'unconfigured' });
@@ -299,6 +337,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           lastModule: profile.last_module,
           theme: profile.theme,
           lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+          lastAutoSnapshotAt: get().lastAutoSnapshotAt,
           lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
         });
         if (typeof document !== 'undefined') {
@@ -311,8 +350,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           lastModule: profile.last_module,
           theme: profile.theme,
         });
-        // Flush any pending Finance offline ops (Payesh stays 100% local!)
         void flushFinanceQueue();
+        void get().maybeRunHourlyAutoBackup();
       } else {
         const fallbackUsername =
           normalizeUsername((user.email || 'user').split('@')[0]) || `user_${user.id.slice(0, 6)}`;
@@ -342,6 +381,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           setSyncUserId(profile.id);
           set({ profile, status: 'authenticated' });
           void flushFinanceQueue();
+          void get().maybeRunHourlyAutoBackup();
         }
       }
     } catch (err) {
@@ -403,6 +443,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastModule: profile.last_module,
         theme: profile.theme,
         lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+        lastAutoSnapshotAt: get().lastAutoSnapshotAt,
         lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
       });
       if (typeof document !== 'undefined') {
@@ -416,7 +457,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         theme: profile.theme,
       });
 
-      // Keep modal open after login so user can immediately see snapshots and choose restore or save!
       await get().fetchSnapshots();
       void flushFinanceQueue();
       return { ok: true };
@@ -485,7 +525,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         status: 'authenticated',
       });
 
-      // Save an initial snapshot if user already has local Payesh data
       await waitForStoreHydration();
       const st = useAppStore.getState();
       if (st.tasks.length > 0 || Object.keys(st.dayPlans || {}).length > 0) {
@@ -538,7 +577,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  saveSnapshotToCloud: async (note = '') => {
+  saveSnapshotToCloud: async (name = '', note = '') => {
     const prof = get().profile;
     if (!prof) return { ok: false, message: 'ابتدا وارد حساب کاربری شوید.' };
     if (!navigator.onLine) {
@@ -549,7 +588,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isSavingSnapshot: true });
     try {
       const snapshot = getCurrentPayeshSnapshot();
-      const res = await saveCloudSnapshot(prof.id, snapshot, note);
+      const res = await saveCloudSnapshot(prof.id, snapshot, {
+        kind: 'manual',
+        name,
+        note,
+      });
       if (!res.ok || !res.meta) {
         return { ok: false, message: `خطا در ذخیره نسخه: ${res.error || 'نامشخص'}` };
       }
@@ -558,16 +601,80 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastModule: get().lastModule,
         theme: get().theme,
         lastSavedSnapshotAt: savedAt,
+        lastAutoSnapshotAt: get().lastAutoSnapshotAt,
         lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
       });
-      set((cur) => ({
-        lastSavedSnapshotAt: savedAt,
-        snapshots: [res.meta!, ...cur.snapshots.filter((x) => x.id !== res.meta!.id)],
-      }));
+      set((cur) => {
+        const manuals = [res.meta!, ...cur.snapshots.filter((x) => x.kind === 'manual' && x.id !== res.meta!.id)].slice(0, 20);
+        const autos = cur.snapshots.filter((x) => x.kind === 'auto');
+        return {
+          lastSavedSnapshotAt: savedAt,
+          snapshots: [...manuals, ...autos].sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+          ),
+        };
+      });
+      void ensurePersistentStorage();
       touchLastActive();
-      return { ok: true, message: 'کل دیتابیس پایش با موفقیت در ابر ذخیره شد.', meta: res.meta };
+      return { ok: true, message: 'بک‌آپ دستی با موفقیت در ابر ذخیره شد.', meta: res.meta };
     } finally {
       set({ isSavingSnapshot: false });
+    }
+  },
+
+  /**
+   * Automatic hourly backup: ONLY runs when the user opens or returns to the app,
+   * at least 1 hour has passed since the last auto backup, AND local Payesh data is non-empty!
+   * Keeps only the 5 latest automatic backups — NEVER touches manual backups.
+   */
+  maybeRunHourlyAutoBackup: async () => {
+    if (autoBackupInFlight) return false;
+    const prof = get().profile;
+    if (!prof || typeof navigator === 'undefined' || !navigator.onLine) return false;
+
+    const lastAutoIso = get().lastAutoSnapshotAt;
+    const lastAutoMs = lastAutoIso ? Date.parse(lastAutoIso) : 0;
+    if (lastAutoMs && Date.now() - lastAutoMs < AUTO_BACKUP_INTERVAL_MS) {
+      return false;
+    }
+
+    autoBackupInFlight = true;
+    try {
+      await waitForStoreHydration();
+      const snapshot = getCurrentPayeshSnapshot();
+      const hasRealData =
+        (Array.isArray(snapshot.tasks) && snapshot.tasks.length > 0) ||
+        Object.keys(snapshot.dayPlans || {}).length > 0;
+      if (!hasRealData) {
+        return false; // Safety guard: never auto-backup an empty state!
+      }
+
+      const res = await saveCloudSnapshot(prof.id, snapshot, { kind: 'auto' });
+      if (!res.ok || !res.meta) return false;
+
+      const savedAt = res.meta.createdAt;
+      writeLocalPrefs({
+        lastModule: get().lastModule,
+        theme: get().theme,
+        lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+        lastAutoSnapshotAt: savedAt,
+        lastRestoredSnapshotAt: get().lastRestoredSnapshotAt,
+      });
+      set((cur) => {
+        const autos = [res.meta!, ...cur.snapshots.filter((x) => x.kind === 'auto' && x.id !== res.meta!.id)].slice(0, 5);
+        const manuals = cur.snapshots.filter((x) => x.kind === 'manual');
+        return {
+          lastAutoSnapshotAt: savedAt,
+          snapshots: [...manuals, ...autos].sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+          ),
+        };
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      autoBackupInFlight = false;
     }
   },
 
@@ -611,9 +718,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastModule: get().lastModule,
         theme: get().theme,
         lastSavedSnapshotAt: get().lastSavedSnapshotAt,
+        lastAutoSnapshotAt: get().lastAutoSnapshotAt,
         lastRestoredSnapshotAt: restoredAt,
       });
       set({ lastRestoredSnapshotAt: restoredAt });
+      void ensurePersistentStorage();
       touchLastActive();
       return { ok: true, message: 'نسخه انتخاب‌شده با موفقیت جایگزین اطلاعات این دستگاه شد.' };
     } finally {
@@ -637,7 +746,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const a = document.createElement('a');
       const stamp = (res.meta?.createdAt || new Date().toISOString()).slice(0, 16).replace(/[:T]/g, '-');
       a.href = url;
-      a.download = `payesh_snapshot_${stamp}.json`;
+      a.download = `payesh_${res.meta?.kind || 'manual'}_${stamp}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -664,19 +773,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   clearOfflineCacheAndRefetch: async () => {
-    await clearSyncQueues();
-    await idbRemove('daily-planner-storage-v2');
-    await idbRemove('payesh-finance-storage-v1');
+    allowNextEmptyStorageOverwrite(true);
     try {
-      localStorage.removeItem('daily-planner-storage-v2');
-    } catch {
-      // ignore
+      await clearSyncQueues();
+      await idbRemove('daily-planner-storage-v2');
+      await idbRemove('payesh-finance-storage-v1');
+      try {
+        localStorage.removeItem('daily-planner-storage-v2');
+      } catch {
+        // ignore
+      }
+      set({ pendingSyncCount: getPendingSyncCount() });
+      return {
+        ok: true,
+        message: 'حافظه آفلاین دستگاه پاک شد. برای بازگردانی پایش، یکی از نسخه‌های ابری را بازیابی کنید.',
+      };
+    } finally {
+      window.setTimeout(() => allowNextEmptyStorageOverwrite(false), 1000);
     }
-    set({ pendingSyncCount: getPendingSyncCount() });
-    return {
-      ok: true,
-      message: 'حافظه آفلاین دستگاه پاک شد. برای بازگردانی پایش، یکی از نسخه‌های ابری را بازیابی کنید.',
-    };
   },
 
   updateDisplayName: async (displayName) => {

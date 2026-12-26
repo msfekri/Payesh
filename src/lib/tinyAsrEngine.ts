@@ -6,6 +6,8 @@
 
 export const TINYASR_CACHE_NAME = 'payesh-tinyasr-models-v1';
 
+import { ensurePersistentStorage } from './safeStorage';
+
 export const TINYASR_OFFICIAL_MODEL_FILES = [
   {
     id: 'model',
@@ -168,6 +170,7 @@ export async function downloadTinyAsrModels(
       onProgress?.({ fileLabel: file.label, loadedBytes: blob.size, totalBytes: blob.size, percent: 100 });
     }
 
+    await ensurePersistentStorage();
     return { ok: true };
   } catch (err) {
     return {

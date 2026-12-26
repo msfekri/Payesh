@@ -215,7 +215,7 @@ export function SettingsPage() {
             <div className="bg-white border border-gray-200/90 rounded-lg divide-y divide-gray-100 shadow-2xs overflow-hidden">
               <button
                 type="button"
-                onClick={openAuthModal}
+                onClick={() => openAuthModal()}
                 className="w-full text-right px-3.5 py-2.5 flex items-center justify-between hover:bg-gray-50/80 transition-colors group cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -331,7 +331,7 @@ export function SettingsPage() {
               </div>
               <button
                 type="button"
-                onClick={openAuthModal}
+                onClick={() => openAuthModal()}
                 className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0 transition-colors"
               >
                 نسخه‌های ابری پایش

@@ -21,6 +21,7 @@ import {
   Moon,
   User,
   Cloud,
+  CloudUpload,
   WifiOff,
   Sparkles
 } from 'lucide-react';
@@ -65,6 +66,7 @@ export default function App() {
     toggleTheme,
     openAuthModal,
     refreshOnlineStatus,
+    maybeRunHourlyAutoBackup,
   } = useAuthStore();
   const loadFinanceFromCloud = useFinanceStore(state => state.loadFromCloud);
 
@@ -83,16 +85,28 @@ export default function App() {
     }
   }, [theme]);
 
-  // Listen to online/offline transitions (automatically flushes shared Finance wallet offline queue)
+  // Listen to online/offline transitions (flushes Finance queue) and trigger hourly auto-backup when app resumes
   useEffect(() => {
-    const handleNetworkChange = () => refreshOnlineStatus();
+    const handleNetworkChange = () => {
+      refreshOnlineStatus();
+      if (navigator.onLine && profile) {
+        void maybeRunHourlyAutoBackup();
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine && profile) {
+        void maybeRunHourlyAutoBackup();
+      }
+    };
     window.addEventListener('online', handleNetworkChange);
     window.addEventListener('offline', handleNetworkChange);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('online', handleNetworkChange);
       window.removeEventListener('offline', handleNetworkChange);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshOnlineStatus]);
+  }, [refreshOnlineStatus, maybeRunHourlyAutoBackup, profile]);
 
   // Load finance data from Supabase when authenticated
   useEffect(() => {
@@ -416,35 +430,47 @@ export default function App() {
 
         {/* Bottom Sidebar Action Toolbar */}
         <div className="p-4 border-t border-gray-100 dark:border-slate-800 bg-gray-50/50 dark:bg-slate-900 flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={openAuthModal}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 hover:border-indigo-300 transition-colors text-xs cursor-pointer"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <div className={cn(
-                "w-6 h-6 rounded-full flex items-center justify-center shrink-0",
-                profile ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300" : "bg-gray-100 text-gray-500 dark:bg-slate-700 dark:text-slate-300"
-              )}>
-                <User className="w-3.5 h-3.5" />
-              </div>
-              <span className="font-bold text-gray-800 dark:text-slate-100 truncate">
-                {profile ? (profile.display_name || `@${profile.username}`) : 'ورود / حساب کاربری'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {!isOnline ? (
-                <span title="آفلاین"><WifiOff className="w-3.5 h-3.5 text-amber-500" /></span>
-              ) : profile ? (
-                <span title="متصل به ابر"><Cloud className="w-3.5 h-3.5 text-emerald-600" /></span>
-              ) : null}
-              {pendingSyncCount > 0 && (
-                <span className="text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
-                  {toPersianDigits(pendingSyncCount)}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openAuthModal()}
+              className="flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 hover:border-indigo-300 transition-colors text-xs cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <div className={cn(
+                  "w-6 h-6 rounded-full flex items-center justify-center shrink-0",
+                  profile ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300" : "bg-gray-100 text-gray-500 dark:bg-slate-700 dark:text-slate-300"
+                )}>
+                  <User className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-bold text-gray-800 dark:text-slate-100 truncate">
+                  {profile ? (profile.display_name || `@${profile.username}`) : 'ورود / حساب'}
                 </span>
-              )}
-            </div>
-          </button>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {!isOnline ? (
+                  <span title="آفلاین"><WifiOff className="w-3.5 h-3.5 text-amber-500" /></span>
+                ) : profile ? (
+                  <span title="متصل به ابر"><Cloud className="w-3.5 h-3.5 text-emerald-600" /></span>
+                ) : null}
+                {pendingSyncCount > 0 && (
+                  <span className="text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
+                    {toPersianDigits(pendingSyncCount)}
+                  </span>
+                )}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openAuthModal({ tab: 'manual', quick: true })}
+              className="shrink-0 flex items-center gap-1 px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition-colors shadow-2xs cursor-pointer"
+              title="گرفتن بک‌آپ سریع دستی"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>بک‌آپ</span>
+            </button>
+          </div>
 
           <div className="flex items-center justify-between">
             <button
@@ -513,7 +539,16 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={openAuthModal}
+            onClick={() => openAuthModal({ tab: 'manual', quick: true })}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold shadow-2xs"
+            title="بک‌آپ سریع دستی"
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+            <span>بک‌آپ</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openAuthModal()}
             className="relative p-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300"
             title="حساب کاربری"
           >

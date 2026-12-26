@@ -1139,7 +1139,15 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'daily-planner-storage-v2',
-      storage: createJSONStorage(() => safeAsyncStorage),
+      storage: createJSONStorage(() => ({
+        getItem: (key) => safeAsyncStorage.getItem(key),
+        setItem: (key, value) => {
+          // NEVER allow initial empty state to overwrite saved data before hydration completes!
+          if (!useAppStore.persist?.hasHydrated?.()) return;
+          safeAsyncStorage.setItem(key, value);
+        },
+        removeItem: (key) => safeAsyncStorage.removeItem(key),
+      })),
       partialize: (state) => {
         // Exclude in-memory undo history and transient UI navigation state so switching tabs/days never writes to disk
         const {
